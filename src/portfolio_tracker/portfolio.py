@@ -1,6 +1,6 @@
 from dataclasses import dataclass
 from datetime import date
-
+from portfolio_tracker.market_data import get_price
 
 @dataclass
 class Trade:
@@ -52,6 +52,32 @@ def build_holdings(trades: list[Trade]) -> dict[str, Holding]:
 
     return holdings
 
+def value_holding(holding: Holding) -> dict:
+    """Add live price, market value and unrealized P&L to a holding."""
+    if holding.quantity == 0:
+        price, as_of, market_value = 0.0, "-", 0.0
+    else:
+        quote = get_price(holding.symbol)
+        price, as_of = quote["price"], quote["as_of"]
+        market_value = holding.quantity * price
+
+    unrealized = market_value - holding.cost_basis
+    unrealized_pct = (unrealized / holding.cost_basis * 100) if holding.cost_basis else 0.0
+
+    return {
+        "symbol": holding.symbol,
+        "quantity": holding.quantity,
+        "avg_cost": holding.avg_cost,
+        "price": price,
+        "as_of": as_of,
+        "invested": holding.cost_basis,
+        "market_value": market_value,
+        "unrealized_pnl": unrealized,
+        "unrealized_pct": unrealized_pct,
+        "realized_pnl": holding.realized_pnl,
+        "total_pnl": unrealized + holding.realized_pnl,
+    }
+
 
 if __name__ == "__main__":
     trades = [
@@ -63,7 +89,11 @@ if __name__ == "__main__":
     ]
 
     for h in build_holdings(trades).values():
-        print(
-            f"{h.symbol}: {h.quantity:g} shares @ avg {h.avg_cost:.2f} | "
-            f"invested {h.cost_basis:.2f} | realized P&L {h.realized_pnl:.2f}"
-        )
+        v = value_holding(h)
+        print(f"\n{v['symbol']}  (price {v['price']:.2f} as of {v['as_of']})")
+        print(f"  Holding:     {v['quantity']:g} @ avg {v['avg_cost']:.2f}")
+        print(f"  Invested:    {v['invested']:.2f}")
+        print(f"  Value now:   {v['market_value']:.2f}")
+        print(f"  Unrealized:  {v['unrealized_pnl']:+.2f} ({v['unrealized_pct']:+.2f}%)")
+        print(f"  Realized:    {v['realized_pnl']:+.2f}")
+        print(f"  Total P&L:   {v['total_pnl']:+.2f}")
