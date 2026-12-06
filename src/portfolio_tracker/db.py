@@ -1,0 +1,46 @@
+import os
+
+import psycopg
+from dotenv import load_dotenv
+
+from portfolio_tracker.portfolio import Trade
+
+load_dotenv()
+DATABASE_URL = os.getenv("DATABASE_URL")
+
+
+def get_connection() -> psycopg.Connection:
+    """Open a connection to the portfolio database."""
+    if not DATABASE_URL:
+        raise RuntimeError("DATABASE_URL is missing. Add it to your .env file.")
+    return psycopg.connect(DATABASE_URL)
+
+
+def load_trades() -> list[Trade]:
+    """Read all trades from the database, oldest first."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT symbol, side, quantity, price, trade_date "
+            "FROM trades ORDER BY trade_date, id"
+        ).fetchall()
+
+    return [
+        Trade(symbol, side, float(quantity), float(price), trade_date)
+        for symbol, side, quantity, price, trade_date in rows
+    ]
+
+
+def add_trade(trade: Trade) -> int:
+    """Save one trade to the database and return its new id."""
+    with get_connection() as conn:
+        row = conn.execute(
+            "INSERT INTO trades (symbol, side, quantity, price, trade_date) "
+            "VALUES (%s, %s, %s, %s, %s) RETURNING id",
+            (trade.symbol, trade.side, trade.quantity, trade.price, trade.trade_date),
+        ).fetchone()
+    return row[0]
+
+
+if __name__ == "__main__":
+    for trade in load_trades():
+        print(trade)
