@@ -1,4 +1,5 @@
 import os
+from pathlib import Path
 
 import psycopg
 from dotenv import load_dotenv
@@ -7,13 +8,19 @@ from portfolio_tracker.portfolio import Trade
 
 load_dotenv()
 DATABASE_URL = os.getenv("DATABASE_URL")
-
+SCHEMA_FILE = Path(__file__).resolve().parents[2] / "schema.sql"
 
 def get_connection() -> psycopg.Connection:
+
     """Open a connection to the portfolio database."""
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is missing. Add it to your .env file.")
     return psycopg.connect(DATABASE_URL)
+
+def create_tables() -> None:
+    """Create the database tables from schema.sql (safe to run repeatedly)."""
+    with get_connection() as conn:
+        conn.execute(SCHEMA_FILE.read_text())
 
 
 def load_trades() -> list[Trade]:
@@ -42,5 +49,7 @@ def add_trade(trade: Trade) -> int:
 
 
 if __name__ == "__main__":
+    create_tables()
+    print("Tables Ready")
     for trade in load_trades():
         print(trade)
