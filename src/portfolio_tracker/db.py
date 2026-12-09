@@ -47,6 +47,32 @@ def add_trade(trade: Trade) -> int:
         ).fetchone()
     return row[0]
 
+def list_trades() -> list[dict]:
+    """Return all trades with their ids, oldest first."""
+    with get_connection() as conn:
+        rows = conn.execute(
+            "SELECT id, symbol, side, quantity, price, trade_date "
+            "FROM trades ORDER BY trade_date, id"
+        ).fetchall()
+
+    return [
+        {
+            "id": trade_id,
+            "symbol": symbol,
+            "side": side,
+            "quantity": float(quantity),
+            "price": float(price),
+            "trade_date": trade_date,
+        }
+        for trade_id, symbol, side, quantity, price, trade_date in rows
+    ]
+
+
+def delete_trade(trade_id: int) -> bool:
+    """Delete one trade. Return True if it existed."""
+    with get_connection() as conn:
+        cursor = conn.execute("DELETE FROM trades WHERE id = %s", (trade_id,))
+    return cursor.rowcount > 0
 
 if __name__ == "__main__":
     create_tables()
