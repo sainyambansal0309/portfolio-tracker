@@ -103,3 +103,48 @@ show_totals(
     "₹",
 )
 st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
+
+DEEP_BLUE = "#1E3A8A"
+
+COLUMN_NAMES = {
+    "symbol": "Stock",
+    "quantity": "Qty",
+    "avg_cost": "Avg cost",
+    "price": "Price",
+    "as_of": "As of",
+    "invested": "Invested",
+    "market_value": "Value",
+    "unrealized_pnl": "Unrealised P&L",
+    "unrealized_pct": "Unrealised %",
+    "realized_pnl": "Realised P&L",
+    "total_pnl": "Total P&L",
+}
+
+
+def show_market(df_market: pd.DataFrame, sign: str) -> None:
+    """One market's summary cards, holdings table and allocation chart."""
+    if df_market.empty:
+        st.info("No holdings in this market yet.")
+        return
+
+    show_totals(
+        df_market["invested"].sum(),
+        df_market["market_value"].sum(),
+        df_market["total_pnl"].sum(),
+        sign,
+    )
+
+    st.markdown("**Holdings**")
+    table = df_market[list(COLUMN_NAMES)].rename(columns=COLUMN_NAMES)
+    st.dataframe(table, hide_index=True)
+
+    st.markdown(f"**Allocation ({sign})**")
+    st.bar_chart(df_market.set_index("symbol")["market_value"], color=DEEP_BLUE)
+
+
+st.markdown("")
+tab_india, tab_us = st.tabs(["STOCKS (₹)", "US STOCKS ($)"])
+with tab_india:
+    show_market(india, "₹")
+with tab_us:
+    show_market(us, "$")
