@@ -67,15 +67,15 @@ def value_holding(holding: Holding) -> dict:
     return {
         "symbol": holding.symbol,
         "quantity": holding.quantity,
-        "avg_cost": holding.avg_cost,
-        "price": price,
+        "avg_cost": round(holding.avg_cost, 2),
+        "price": round(price, 2),
         "as_of": as_of,
-        "invested": holding.cost_basis,
-        "market_value": market_value,
-        "unrealized_pnl": unrealized,
-        "unrealized_pct": unrealized_pct,
-        "realized_pnl": holding.realized_pnl,
-        "total_pnl": unrealized + holding.realized_pnl,
+        "invested": round(holding.cost_basis, 2),
+        "market_value": round(market_value, 2),
+        "unrealized_pnl": round(unrealized, 2),
+        "unrealized_pct": round(unrealized_pct, 2),
+        "realized_pnl": round(holding.realized_pnl, 2),
+        "total_pnl": round(unrealized + holding.realized_pnl, 2),
     }
 
 
