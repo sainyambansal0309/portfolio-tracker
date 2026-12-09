@@ -1,5 +1,11 @@
+import pandas as pd
 import streamlit as st
 import yfinance as yf
+
+from portfolio_tracker.db import load_trades
+from portfolio_tracker.market_data import is_indian
+from portfolio_tracker.portfolio import build_holdings, value_holding
+from portfolio_tracker.prices import get_latest_price
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
 
@@ -47,3 +53,53 @@ for column, (name, symbol) in zip(index_columns, INDICES.items()):
             st.metric(name, f"{level:,.2f}", f"{change:+.2f}%")
         except Exception:
             st.metric(name, "—")
+
+@st.cache_data(ttl=300)
+def load_portfolio() -> pd.DataFrame:
+    """Build holdings from the database and add live prices."""
+    holdings = build_holdings(load_trades())
+    df = pd.DataFrame([value_holding(h) for h in holdings.values()])
+    if not df.empty:
+        df["market"] = df["symbol"].apply(lambda s: "India" if is_indian(s) else "US")
+    return df
+
+
+@st.cache_data(ttl=300)
+def load_usd_inr() -> float:
+    """Live USD to INR exchange rate."""
+    rate, _ = get_latest_price("USDINR=X")
+    return rate
+
+
+def show_totals(invested: float, value_now: float, total_pnl: float, sign: str) -> None:
+    """Three summary cards in one currency."""
+    pnl_pct = total_pnl / invested * 100 if invested else 0.0
+    col1, col2, col3 = st.columns(3)
+    with col1.container(border=True):
+        st.metric("Invested", f"{sign}{invested:,.2f}")
+    with col2.container(border=True):
+        st.metric("Current value", f"{sign}{value_now:,.2f}")
+    with col3.container(border=True):
+        st.metric("Total P&L", f"{sign}{total_pnl:,.2f}", f"{pnl_pct:+.2f}%")
+
+
+st.markdown("##### Your portfolio")
+if st.button("🔄 Refresh prices"):
+    st.cache_data.clear()
+
+df = load_portfolio()
+if df.empty:
+    st.info("No trades yet. Add your first trade to get started.")
+    st.stop()
+
+usd_inr = load_usd_inr()
+india = df[df["market"] == "India"]
+us = df[df["market"] == "US"]
+
+show_totals(
+    india["invested"].sum() + us["invested"].sum() * usd_inr,
+    india["market_value"].sum() + us["market_value"].sum() * usd_inr,
+    india["total_pnl"].sum() + us["total_pnl"].sum() * usd_inr,
+    "₹",
+)
+st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
