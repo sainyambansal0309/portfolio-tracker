@@ -64,7 +64,7 @@ def load_portfolio() -> pd.DataFrame:
     df = pd.DataFrame([value_holding(h) for h in holdings.values()])
     if not df.empty:
         df["market"] = df["symbol"].apply(lambda s: "India" if is_indian(s) else "US")
-    return df
+    return df[df["quantity"] > 0] if not df.empty else df
 
 
 @st.cache_data(ttl=300)
@@ -83,7 +83,7 @@ def show_totals(invested: float, value_now: float, total_pnl: float, sign: str) 
     with col2.container(border=True):
         st.metric("Current value", f"{sign}{value_now:,.2f}")
     with col3.container(border=True):
-        st.metric("Total P&L", f"{sign}{total_pnl:,.2f}", f"{pnl_pct:+.2f}%")
+        st.metric("Unrealised P&L", f"{sign}{total_pnl:,.2f}", f"{pnl_pct:+.2f}%")
 
 
 st.markdown("##### Your portfolio")
@@ -181,7 +181,7 @@ us = df[df["market"] == "US"]
 show_totals(
     india["invested"].sum() + us["invested"].sum() * usd_inr,
     india["market_value"].sum() + us["market_value"].sum() * usd_inr,
-    india["total_pnl"].sum() + us["total_pnl"].sum() * usd_inr,
+    india["unrealized_pnl"].sum() + us["unrealized_pnl"].sum() * usd_inr,
     "₹",
 )
 st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
@@ -198,8 +198,7 @@ COLUMN_NAMES = {
     "market_value": "Value",
     "unrealized_pnl": "Unrealised P&L",
     "unrealized_pct": "Unrealised %",
-    "realized_pnl": "Realised P&L",
-    "total_pnl": "Total P&L",
+    
 }
 
 
@@ -212,7 +211,7 @@ def show_market(df_market: pd.DataFrame, sign: str) -> None:
     show_totals(
         df_market["invested"].sum(),
         df_market["market_value"].sum(),
-        df_market["total_pnl"].sum(),
+        df_market["unrealized_pnl"].sum(),
         sign,
     )
 
