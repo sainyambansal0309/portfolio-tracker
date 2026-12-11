@@ -1,0 +1,42 @@
+from portfolio_tracker.db import add_trade, delete_trade, list_trades, load_trades
+from portfolio_tracker.market_data import get_price
+from portfolio_tracker.portfolio import Trade, build_holdings
+
+
+class TradeNotFoundError(Exception):
+    """Raised when a trade id doesn't exist."""
+
+
+def record_trade(trade: Trade) -> int:
+    """Check a new trade is valid, then save it. Returns the new id."""
+    try:
+        get_price(trade.symbol)
+    except Exception as error:
+        raise ValueError(
+            f"Couldn't find a price for {trade.symbol}. "
+            "Indian stocks need .NS (NSE) or .BO (BSE) at the end, e.g. RELIANCE.NS"
+        ) from error
+
+    build_holdings(load_trades() + [trade])  # raises ValueError if it oversells
+    return add_trade(trade)
+
+
+def remove_trade(trade_id: int) -> None:
+    """Delete a trade, unless that would break a later sale."""
+    rows = list_trades()
+    if not any(row["id"] == trade_id for row in rows):
+        raise TradeNotFoundError(f"Trade {trade_id} not found")
+
+    remaining = [
+        Trade(r["symbol"], r["side"], r["quantity"], r["price"], r["trade_date"])
+        for r in rows
+        if r["id"] != trade_id
+    ]
+    try:
+        build_holdings(remaining)
+    except ValueError as error:
+        raise ValueError(
+            f"Can't delete this trade: it would break a later sale ({error})"
+        ) from error
+
+    delete_trade(trade_id)

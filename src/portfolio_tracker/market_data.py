@@ -1,3 +1,5 @@
+import yfinance as yf
+
 from portfolio_tracker import finnhub_client, prices
 
 
@@ -21,6 +23,34 @@ def get_price(symbol: str) -> dict:
             source = "yfinance (fallback)"
 
     return {"symbol": symbol, "price": price, "as_of": when, "source": source}
+
+SUPPORTED_EXCHANGES = {
+    "NSI": "NSE",
+    "BSE": "BSE",
+    "NMS": "NASDAQ",
+    "NGM": "NASDAQ",
+    "NCM": "NASDAQ",
+    "NYQ": "NYSE",
+    "ASE": "NYSE American",
+}
+
+
+def search_stocks(query: str) -> list[dict]:
+    """Find real stocks by company name, only on supported exchanges."""
+    query = query.strip()
+    if len(query) < 2:
+        return []
+
+    results = []
+    for item in yf.Search(query, max_results=15).quotes:
+        exchange = SUPPORTED_EXCHANGES.get(item.get("exchange"))
+        if item.get("quoteType") == "EQUITY" and exchange:
+            results.append({
+                "symbol": item["symbol"],
+                "name": item.get("longname") or item.get("shortname") or item["symbol"],
+                "exchange": exchange,
+            })
+    return results
 
 
 if __name__ == "__main__":

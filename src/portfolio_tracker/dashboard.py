@@ -1,11 +1,14 @@
+from datetime import date
+
 import pandas as pd
 import streamlit as st
 import yfinance as yf
 
-from portfolio_tracker.db import load_trades
-from portfolio_tracker.market_data import is_indian
-from portfolio_tracker.portfolio import build_holdings, value_holding
+from portfolio_tracker.db import list_trades, load_trades
+from portfolio_tracker.market_data import get_price, is_indian, search_stocks
+from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
 from portfolio_tracker.prices import get_latest_price
+from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_trade
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
 
@@ -86,6 +89,85 @@ def show_totals(invested: float, value_now: float, total_pnl: float, sign: str) 
 st.markdown("##### Your portfolio")
 if st.button("🔄 Refresh prices"):
     st.cache_data.clear()
+
+@st.cache_data(ttl=3600)
+def find_stocks(query: str) -> list[dict]:
+    """Search results, remembered for an hour."""
+    return search_stocks(query)
+
+
+@st.cache_data(ttl=60)
+def live_quote(symbol: str) -> dict:
+    """Live price for one stock, refreshed every minute."""
+    return get_price(symbol)
+
+
+if "flash" in st.session_state:
+    st.success(st.session_state.pop("flash"))
+
+with st.expander("✏️ Manage trades"):
+    add_tab, delete_tab = st.tabs(["Buy / Sell", "Delete a trade"])
+
+    with add_tab:
+        query = st.text_input("🔍 Search for a stock", placeholder="e.g. Infosys, Reliance, Apple")
+
+        if query.strip():
+            matches = find_stocks(query)
+            if not matches:
+                st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
+            else:
+                options = {m["symbol"]: f"{m['name']} · {m['symbol']} · {m['exchange']}" for m in matches}
+                chosen = st.selectbox("Choose the stock", options=list(options), format_func=options.get)
+
+                quote = live_quote(chosen)
+                sign = "₹" if is_indian(chosen) else "$"
+                st.metric("Live price", f"{sign}{quote['price']:,.2f}")
+                st.caption(f"As of {quote['as_of']}")
+
+                with st.form("place_order", clear_on_submit=True):
+                    c1, c2 = st.columns(2)
+                    side = c1.selectbox("Buy / Sell", ["BUY", "SELL"])
+                    quantity = c2.number_input("Quantity", min_value=1, step=1)
+                    placed = st.form_submit_button("Place order", type="primary")
+
+                if placed:
+                    try:
+                        trade_id = record_trade(
+                            Trade(chosen, side, float(quantity), quote["price"], date.today())
+                        )
+                    except ValueError as error:
+                        st.error(str(error))
+                    else:
+                        st.session_state["flash"] = (
+                            f"Order placed: {side} {quantity} {chosen} "
+                            f"@ {sign}{quote['price']:,.2f} (trade #{trade_id})"
+                        )
+                        st.cache_data.clear()
+                        st.rerun()
+
+    with delete_tab:
+        trades = list_trades()
+        if not trades:
+            st.info("No trades to delete yet.")
+        else:
+            labels = {
+                t["id"]: f"#{t['id']} · {t['side']} {t['quantity']:g} {t['symbol']} "
+                         f"@ {t['price']:,.2f} on {t['trade_date']}"
+                for t in trades
+            }
+            with st.form("delete_trade"):
+                chosen_id = st.selectbox("Choose a trade", options=list(labels), format_func=labels.get)
+                deleted = st.form_submit_button("Delete trade")
+
+            if deleted:
+                try:
+                    remove_trade(chosen_id)
+                except (ValueError, TradeNotFoundError) as error:
+                    st.error(str(error))
+                else:
+                    st.session_state["flash"] = f"Trade #{chosen_id} deleted."
+                    st.cache_data.clear()
+                    st.rerun()
 
 df = load_portfolio()
 if df.empty:
