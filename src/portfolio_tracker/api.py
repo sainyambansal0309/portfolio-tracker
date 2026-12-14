@@ -5,7 +5,7 @@ from typing import Literal
 from fastapi import FastAPI, HTTPException
 from pydantic import BaseModel, Field
 
-from portfolio_tracker.db import list_trades, load_trades
+from portfolio_tracker.db import DEMO_EMAIL, list_trades, load_trades
 from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
 from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_trade
 
@@ -28,7 +28,7 @@ def home() -> dict:
 
 @app.get("/trades")
 def get_trades() -> list[dict]:
-    return list_trades()
+    return list_trades(DEMO_EMAIL)
 
 
 @app.post("/trades", status_code=201)
@@ -41,7 +41,7 @@ def create_trade(trade_in: TradeIn) -> dict:
         trade_in.trade_date,
     )
     try:
-        trade_id = record_trade(trade)
+        trade_id = record_trade(trade, DEMO_EMAIL)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
     return {"id": trade_id, **asdict(trade)}
@@ -50,7 +50,7 @@ def create_trade(trade_in: TradeIn) -> dict:
 @app.delete("/trades/{trade_id}")
 def delete_trade_endpoint(trade_id: int) -> dict:
     try:
-        remove_trade(trade_id)
+        remove_trade(trade_id, DEMO_EMAIL)
     except TradeNotFoundError as error:
         raise HTTPException(status_code=404, detail=str(error))
     except ValueError as error:
@@ -60,5 +60,5 @@ def delete_trade_endpoint(trade_id: int) -> dict:
 
 @app.get("/portfolio")
 def get_portfolio() -> list[dict]:
-    holdings = build_holdings(load_trades())
+    holdings = build_holdings(load_trades(DEMO_EMAIL))
     return [value_holding(h) for h in holdings.values()]

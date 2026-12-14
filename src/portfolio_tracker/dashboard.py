@@ -28,6 +28,20 @@ st.markdown(
     """,
     unsafe_allow_html=True,
 )
+if not st.user.is_logged_in:
+    with st.container(border=True):
+        st.markdown("### Welcome to Jarvis")
+        st.write(
+            "Track your Indian and US stocks in one place, "
+            "with live prices and clear profit and loss."
+        )
+        st.button("Continue with Google", type="primary", on_click=st.login)
+    st.stop()
+
+user_email = st.user.email
+user_col, logout_col = st.columns([5, 1])
+user_col.caption(f"Signed in as **{st.user.name}** · {user_email}")
+logout_col.button("Log out", on_click=st.logout)
 
 INDICES = {
     "NIFTY 50": "^NSEI",
@@ -58,9 +72,9 @@ for column, (name, symbol) in zip(index_columns, INDICES.items()):
             st.metric(name, "—")
 
 @st.cache_data(ttl=300)
-def load_portfolio() -> pd.DataFrame:
+def load_portfolio(user_email: str) -> pd.DataFrame:
     """Build holdings from the database and add live prices."""
-    holdings = build_holdings(load_trades())
+    holdings = build_holdings(load_trades(user_email))
     df = pd.DataFrame([value_holding(h) for h in holdings.values()])
     if not df.empty:
         df["market"] = df["symbol"].apply(lambda s: "India" if is_indian(s) else "US")
@@ -133,8 +147,10 @@ with st.expander("✏️ Manage trades"):
                 if placed:
                     try:
                         trade_id = record_trade(
-                            Trade(chosen, side, float(quantity), quote["price"], date.today())
-                        )
+                            Trade(chosen, side, float(quantity), quote["price"], date.today()),
+                            user_email,
+                        )    
+                        
                     except ValueError as error:
                         st.error(str(error))
                     else:
@@ -146,7 +162,7 @@ with st.expander("✏️ Manage trades"):
                         st.rerun()
 
     with delete_tab:
-        trades = list_trades()
+        trades = list_trades(user_email)
         if not trades:
             st.info("No trades to delete yet.")
         else:
@@ -169,9 +185,9 @@ with st.expander("✏️ Manage trades"):
                     st.cache_data.clear()
                     st.rerun()
 
-df = load_portfolio()
+df = load_portfolio(user_email)
 if df.empty:
-    st.info("No trades yet. Add your first trade to get started.")
+    st.info("Your portfolio is empty. Open ✏️ Manage trades above to place your first order.")
     st.stop()
 
 usd_inr = load_usd_inr()

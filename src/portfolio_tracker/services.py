@@ -4,11 +4,11 @@ from portfolio_tracker.portfolio import Trade, build_holdings
 
 
 class TradeNotFoundError(Exception):
-    """Raised when a trade id doesn't exist."""
+    """Raised when a trade id doesn't exist for this user."""
 
 
-def record_trade(trade: Trade) -> int:
-    """Check a new trade is valid, then save it. Returns the new id."""
+def record_trade(trade: Trade, user_email: str) -> int:
+    """Check a new trade is valid for this user, then save it."""
     try:
         get_price(trade.symbol)
     except Exception as error:
@@ -17,13 +17,13 @@ def record_trade(trade: Trade) -> int:
             "Indian stocks need .NS (NSE) or .BO (BSE) at the end, e.g. RELIANCE.NS"
         ) from error
 
-    build_holdings(load_trades() + [trade])  # raises ValueError if it oversells
-    return add_trade(trade)
+    build_holdings(load_trades(user_email) + [trade])  # raises ValueError if it oversells
+    return add_trade(trade, user_email)
 
 
-def remove_trade(trade_id: int) -> None:
-    """Delete a trade, unless that would break a later sale."""
-    rows = list_trades()
+def remove_trade(trade_id: int, user_email: str) -> None:
+    """Delete one of this user's trades, unless that breaks a later sale."""
+    rows = list_trades(user_email)
     if not any(row["id"] == trade_id for row in rows):
         raise TradeNotFoundError(f"Trade {trade_id} not found")
 
@@ -39,4 +39,4 @@ def remove_trade(trade_id: int) -> None:
             f"Can't delete this trade: it would break a later sale ({error})"
         ) from error
 
-    delete_trade(trade_id)
+    delete_trade(trade_id, user_email)

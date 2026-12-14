@@ -1,10 +1,10 @@
-from portfolio_tracker.db import load_trades
+from portfolio_tracker.db import DEMO_EMAIL, load_trades
 from portfolio_tracker.portfolio import build_holdings, value_holding
 
 
 def print_report() -> None:
     """Load trades from the database and print live P&L for each holding."""
-    trades = load_trades()
+    trades = load_trades(DEMO_EMAIL)
     print(f"Loaded {len(trades)} trades from the database")
 
     for holding in build_holdings(trades).values():
