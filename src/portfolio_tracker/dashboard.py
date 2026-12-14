@@ -4,6 +4,7 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 import base64
+import plotly.express as px
 
 from portfolio_tracker.db import DEMO_EMAIL, list_trades, load_trades
 from portfolio_tracker.market_data import get_price, is_indian, search_stocks
@@ -295,6 +296,52 @@ show_totals(
     "₹",
 )
 st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
+
+CHART_COLOURS = ["#3B82F6", "#1E3A8A", "#60A5FA", "#93C5FD", "#2563EB", "#C9D2E0", "#64748B"]
+
+
+@st.cache_data(ttl=86400)
+def load_sector(symbol: str) -> str:
+    """A company's sector (e.g. Technology), remembered for a day."""
+    try:
+        return yf.Ticker(symbol).info.get("sector") or "Other"
+    except Exception:
+        return "Other"
+
+
+def donut(data: pd.DataFrame, names: str, title: str) -> None:
+    """A donut chart of portfolio value (in rupees), grouped by one column."""
+    fig = px.pie(
+        data, names=names, values="value_inr", hole=0.6,
+        title=title, color_discrete_sequence=CHART_COLOURS,
+    )
+    fig.update_traces(
+        textinfo="percent",
+        hovertemplate="%{label}: ₹%{value:,.0f}<extra></extra>",
+    )
+    fig.update_layout(
+        paper_bgcolor="rgba(0,0,0,0)",
+        font_color="#E6EBF2",
+        legend=dict(orientation="h", y=-0.1),
+        margin=dict(t=50, b=10, l=10, r=10),
+    )
+    st.plotly_chart(fig)
+
+
+st.markdown("##### Where your money is")
+allocation_df = df.copy()
+allocation_df["value_inr"] = allocation_df["market_value"] * allocation_df["market"].map(
+    {"India": 1.0, "US": usd_inr}
+)
+allocation_df["sector"] = allocation_df["symbol"].apply(load_sector)
+
+stock_col, sector_col, market_col = st.columns(3)
+with stock_col:
+    donut(allocation_df, "symbol", "By stock")
+with sector_col:
+    donut(allocation_df, "sector", "By sector")
+with market_col:
+    donut(allocation_df, "market", "India vs US")
 
 DEEP_BLUE = "#3B82F6"
 
