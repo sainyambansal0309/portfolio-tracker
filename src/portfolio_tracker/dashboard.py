@@ -3,45 +3,139 @@ from datetime import date
 import pandas as pd
 import streamlit as st
 import yfinance as yf
+import base64
 
-from portfolio_tracker.db import list_trades, load_trades
+from portfolio_tracker.db import DEMO_EMAIL, list_trades, load_trades
 from portfolio_tracker.market_data import get_price, is_indian, search_stocks
 from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
 from portfolio_tracker.prices import get_latest_price
 from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_trade
+from pathlib import Path
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
 
 NAVY = "#0B1F3A"
+CARD_NAVY = "#13233F"
+BRAND_BLUE = "#1E3A8A"
+SIGNAL_BLUE = "#3B82F6"
 SOFT_TEXT = "#C9D2E0"
 
-st.markdown(
-    f"""
-    <div style="background:{NAVY}; padding:20px 28px; border-radius:12px; margin-bottom:20px;">
-        <span style="color:#FFFFFF; font-size:30px; font-weight:700; letter-spacing:2px;">
-            JARVIS
-        </span>
-        <span style="color:{SOFT_TEXT}; font-size:15px; margin-left:14px;">
-            Your portfolio, live.
-        </span>
-    </div>
-    """,
-    unsafe_allow_html=True,
-)
-if not st.user.is_logged_in:
-    with st.container(border=True):
-        st.markdown("### Welcome to Jarvis")
-        st.write(
-            "Track your Indian and US stocks in one place, "
-            "with live prices and clear profit and loss."
-        )
-        st.button("Continue with Google", type="primary", on_click=st.login)
+
+LOGO_FILE = Path(__file__).resolve().parents[2] / "assets" / "jarvis-logo-white.png"
+
+
+def logo_svg(height: int = 40) -> str:
+    """Fallback drawing of the E1 logo: a rising J with a signal-blue dot, then ARVIS."""
+    width = round(height * 265 / 64)
+    return (
+        f'<svg width="{width}" height="{height}" viewBox="0 0 265 64" xmlns="http://www.w3.org/2000/svg">'
+        '<path d="M8 36 Q8 56 23 56 Q37 56 40 42 L49 12" fill="none" stroke="#FFFFFF" '
+        'stroke-width="9" stroke-linecap="round"/>'
+        f'<circle cx="51" cy="7" r="6.5" fill="{SIGNAL_BLUE}"/>'
+        '<text x="62" y="56" font-family="Inter, Segoe UI, Arial, sans-serif" font-weight="700" '
+        'font-size="52" letter-spacing="2" fill="#FFFFFF">ARVIS</text>'
+        "</svg>"
+    )
+
+
+def logo_html(height: int = 40) -> str:
+    """The logo as an <img>: the real PNG if it exists, otherwise the drawn version."""
+    if LOGO_FILE.exists():
+        encoded = base64.b64encode(LOGO_FILE.read_bytes()).decode()
+        mime = "image/png"
+    else:
+        encoded = base64.b64encode(logo_svg(height).encode()).decode()
+        mime = "image/svg+xml"
+    return f'<img src="data:{mime};base64,{encoded}" alt="Jarvis" style="height:{height}px;">'
+
+
+def show_banner() -> None:
+    """The slim logo bar shown at the top of the app."""
+    st.html(
+        f"""
+        <div style="background:linear-gradient(135deg, {CARD_NAVY} 0%, {BRAND_BLUE} 100%);
+                    padding:18px 28px; border-radius:12px; margin-bottom:20px;
+                    display:flex; align-items:center; gap:18px;">
+            {logo_html(34)}
+            <span style="color:{SOFT_TEXT}; font-size:15px;">Your portfolio, live.</span>
+        </div>
+        """
+    )
+
+
+def start_demo() -> None:
+    st.session_state["demo"] = True
+
+
+def exit_demo() -> None:
+    st.session_state["demo"] = False
+
+
+def show_landing() -> None:
+    """The intro page visitors see before signing in."""
+    st.html(
+        f"""
+        <div style="background:linear-gradient(135deg, {CARD_NAVY} 0%, {BRAND_BLUE} 100%);
+                    padding:64px 56px; border-radius:16px; margin-bottom:28px;">
+            {logo_html(48)}
+            <div style="color:#FFFFFF; font-size:52px; font-weight:700; line-height:1.1; margin-top:28px;">
+                Your portfolio.<br>Intelligently tracked.
+            </div>
+            <div style="color:{SOFT_TEXT}; font-size:19px; margin-top:20px; max-width:640px;">
+                Indian and US stocks in one calm, clear view, with live prices and honest profit and loss.
+            </div>
+        </div>
+        """
+    )
+
+    google_col, demo_col, _ = st.columns([1.4, 1, 3])
+    google_col.button("Continue with Google", type="primary", on_click=st.login, key="landing_login")
+    demo_col.button("Try the demo", on_click=start_demo)
+
+    st.markdown("")
+    features = [
+        ("📈 Live", "Prices from NSE, BSE, NASDAQ and NYSE, updated through the trading day."),
+        ("🧭 Clear", "Indian and US holdings side by side, each in its own currency, plus one view in rupees."),
+        ("🔐 Private", "Sign in with Google. Your trades are visible only to you."),
+    ]
+    for column, (title, text) in zip(st.columns(3), features):
+        with column.container(border=True):
+            st.markdown(f"#### {title}")
+            st.write(text)
+
+    st.markdown("#### How it works")
+    steps = [
+        ("1", "Sign in", "One click with your Google account."),
+        ("2", "Place orders", "Search any stock by name and buy or sell at the live price."),
+        ("3", "Watch it live", "See your holdings, value and profit update with the market."),
+    ]
+    for column, (number, title, text) in zip(st.columns(3), steps):
+        column.markdown(f"**{number} · {title}**")
+        column.caption(text)
+
+    st.divider()
+    st.caption("Built by Sainyam Bansal · Prices may be delayed · For tracking only, not investment advice")
+
+
+is_demo = st.session_state.get("demo", False)
+
+if not st.user.is_logged_in and not is_demo:
+    show_landing()
     st.stop()
 
-user_email = st.user.email
-user_col, logout_col = st.columns([5, 1])
-user_col.caption(f"Signed in as **{st.user.name}** · {user_email}")
-logout_col.button("Log out", on_click=st.logout)
+show_banner()
+
+if is_demo and not st.user.is_logged_in:
+    user_email = DEMO_EMAIL
+    st.info("👀 You're exploring a demo portfolio. Sign in with Google to track your own.")
+    login_col, exit_col, _ = st.columns([1, 1, 4])
+    login_col.button("Continue with Google", type="primary", on_click=st.login, key="demo_login")
+    exit_col.button("Exit demo", on_click=exit_demo)
+else:
+    user_email = st.user.email
+    user_col, logout_col = st.columns([5, 1])
+    user_col.caption(f"Signed in as **{st.user.name}** · {user_email}")
+    logout_col.button("Log out", on_click=st.logout)
 
 INDICES = {
     "NIFTY 50": "^NSEI",
@@ -202,7 +296,7 @@ show_totals(
 )
 st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
 
-DEEP_BLUE = "#1E3A8A"
+DEEP_BLUE = "#3B82F6"
 
 COLUMN_NAMES = {
     "symbol": "Stock",
