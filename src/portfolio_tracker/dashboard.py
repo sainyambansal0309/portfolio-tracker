@@ -5,6 +5,7 @@ import streamlit as st
 import yfinance as yf
 import base64
 import plotly.express as px
+import plotly.graph_objects as go
 
 from portfolio_tracker.db import DEMO_EMAIL, list_trades, load_trades
 from portfolio_tracker.market_data import get_price, is_indian, search_stocks
@@ -137,6 +138,126 @@ else:
     user_col, logout_col = st.columns([5, 1])
     user_col.caption(f"Signed in as **{st.user.name}** · {user_email}")
     logout_col.button("Log out", on_click=st.logout)
+
+PERIODS = {
+    "1D": ("1d", "5m"),
+    "1M": ("1mo", "1d"),
+    "6M": ("6mo", "1d"),
+    "1Y": ("1y", "1d"),
+    "5Y": ("5y", "1wk"),
+}
+
+
+@st.cache_data(ttl=300)
+def load_history(symbol: str, period: str, interval: str) -> pd.DataFrame:
+    """Price history for the chart, refreshed every 5 minutes."""
+    return yf.Ticker(symbol).history(period=period, interval=interval)
+
+
+@st.cache_data(ttl=86400)
+def load_company_name(symbol: str) -> str:
+    """The company's full name, remembered for a day."""
+    try:
+        info = yf.Ticker(symbol).info
+        return info.get("longName") or info.get("shortName") or symbol
+    except Exception:
+        return symbol
+
+
+def exchange_label(symbol: str) -> str:
+    if symbol.endswith(".NS"):
+        return "NSE"
+    if symbol.endswith(".BO"):
+        return "BSE"
+    return "US"
+
+
+def tradingview_url(symbol: str) -> str:
+    """Link to the stock's page on TradingView's website."""
+    if symbol.endswith(".NS"):
+        return f"https://www.tradingview.com/symbols/NSE-{symbol[:-3]}/"
+    if symbol.endswith(".BO"):
+        return f"https://www.tradingview.com/symbols/BSE-{symbol[:-3]}/"
+    return f"https://www.tradingview.com/symbols/{symbol}/"
+
+
+def back_to_portfolio() -> None:
+    """Leave the stock page and clear the table selection."""
+    st.query_params.clear()
+    for key in ("holdings_₹", "holdings_$"):
+        st.session_state.pop(key, None)
+
+
+def show_stock_page(symbol: str, user_email: str) -> None:
+    """A dedicated page for one stock: price, your position and a chart."""
+    sign = "₹" if is_indian(symbol) else "$"
+
+    st.button("← Back to portfolio", on_click=back_to_portfolio)
+    st.markdown(f"## {load_company_name(symbol)}")
+    st.caption(f"{symbol} · {exchange_label(symbol)}")
+
+    try:
+        quote = get_price(symbol)
+        st.metric("Price", f"{sign}{quote['price']:,.2f}")
+        st.caption(f"As of {quote['as_of']}")
+    except Exception:
+        st.warning("Couldn't load the live price right now.")
+
+    holding = build_holdings(load_trades(user_email)).get(symbol)
+    if holding and holding.quantity > 0:
+        v = value_holding(holding)
+        c1, c2, c3, c4 = st.columns(4)
+        c1.metric("Your quantity", f"{v['quantity']:g}")
+        c2.metric("Avg cost", f"{sign}{v['avg_cost']:,.2f}")
+        c3.metric("Invested", f"{sign}{v['invested']:,.2f}")
+        c4.metric(
+            "Unrealised P&L",
+            f"{sign}{v['unrealized_pnl']:,.2f}",
+            f"{v['unrealized_pct']:+.2f}%",
+        )
+
+    period_col, type_col = st.columns([3, 1])
+    period_label = period_col.radio("Period", list(PERIODS), index=3, horizontal=True)
+    chart_type = type_col.radio("Chart", ["Candles", "Line"], horizontal=True)
+
+    period, interval = PERIODS[period_label]
+    history = load_history(symbol, period, interval)
+    if history.empty:
+        st.info("No chart data available for this period.")
+    else:
+        if chart_type == "Candles":
+            trace = go.Candlestick(
+                x=history.index,
+                open=history["Open"], high=history["High"],
+                low=history["Low"], close=history["Close"],
+                increasing_line_color="#22C55E", decreasing_line_color="#EF4444",
+                name=symbol,
+            )
+        else:
+            trace = go.Scatter(
+                x=history.index, y=history["Close"], mode="lines",
+                line=dict(color=SIGNAL_BLUE, width=2), name=symbol,
+            )
+        fig = go.Figure(trace)
+        fig.update_layout(
+            height=520,
+            paper_bgcolor="rgba(0,0,0,0)",
+            plot_bgcolor="rgba(0,0,0,0)",
+            font_color="#E6EBF2",
+            xaxis_rangeslider_visible=False,
+            margin=dict(t=10, b=10, l=10, r=10),
+            xaxis=dict(gridcolor="#13233F"),
+            yaxis=dict(gridcolor="#13233F", side="right"),
+        )
+        st.plotly_chart(fig)
+
+    st.markdown(f"[Open {symbol} on TradingView ↗]({tradingview_url(symbol)})")
+
+
+selected_stock = st.query_params.get("stock")
+if selected_stock:
+    show_stock_page(selected_stock, user_email)
+    st.stop()
 
 INDICES = {
     "NIFTY 50": "^NSEI",
@@ -374,7 +495,17 @@ def show_market(df_market: pd.DataFrame, sign: str) -> None:
 
     st.markdown("**Holdings**")
     table = df_market[list(COLUMN_NAMES)].rename(columns=COLUMN_NAMES)
-    st.dataframe(table, hide_index=True)
+    event = st.dataframe(
+        table,
+        hide_index=True,
+        on_select="rerun",
+        selection_mode="single-row",
+        key=f"holdings_{sign}",
+    )
+    if event.selection.rows:
+        st.query_params["stock"] = df_market.iloc[event.selection.rows[0]]["symbol"]
+        st.rerun()
+    st.caption("👆 Click a holding to open its chart.")
 
     st.markdown(f"**Allocation ({sign})**")
     st.bar_chart(df_market.set_index("symbol")["market_value"], color=DEEP_BLUE)
