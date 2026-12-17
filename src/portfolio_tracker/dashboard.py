@@ -7,7 +7,7 @@ import base64
 import plotly.express as px
 import plotly.graph_objects as go
 
-from portfolio_tracker.db import DEMO_EMAIL, list_trades, load_trades
+from portfolio_tracker.db import DEMO_EMAIL, create_tables, list_trades, load_trades
 from portfolio_tracker.market_data import get_price, is_indian, search_stocks
 from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
 from portfolio_tracker.prices import get_latest_price
@@ -16,6 +16,14 @@ from pathlib import Path
 from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
+@st.cache_resource
+def init_database() -> bool:
+    """Create or upgrade the database tables once, when the app starts."""
+    create_tables()
+    return True
+
+
+init_database()
 
 NAVY = "#0B1F3A"
 CARD_NAVY = "#13233F"
