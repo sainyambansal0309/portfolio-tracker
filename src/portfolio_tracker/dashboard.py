@@ -13,6 +13,7 @@ from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
 from portfolio_tracker.prices import get_latest_price
 from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_trade
 from pathlib import Path
+from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
 
@@ -254,9 +255,143 @@ def show_stock_page(symbol: str, user_email: str) -> None:
     st.markdown(f"[Open {symbol} on TradingView ↗]({tradingview_url(symbol)})")
 
 
+NAV_ITEMS = [
+    ("portfolio", "🏠 Portfolio"),
+    ("market", "📊 You vs Market"),
+    ("brief", "📰 Daily Brief"),
+    ("health", "🩺 Health Score"),
+]
+BENCHMARKS = {"India": ("^NSEI", "NIFTY 50"), "US": ("^GSPC", "S&P 500")}
+
+
+def go_to(page: str) -> None:
+    """Switch to another page and clear any selected stock."""
+    st.query_params.clear()
+    if page != "portfolio":
+        st.query_params["page"] = page
+    for key in ("holdings_₹", "holdings_$"):
+        st.session_state.pop(key, None)
+
+
+def show_nav(current: str) -> None:
+    """The row of page buttons under the banner."""
+    columns = st.columns([1, 1, 1, 1, 2])
+    for column, (page, label) in zip(columns, NAV_ITEMS):
+        column.button(
+            label,
+            key=f"nav_{page}",
+            type="primary" if page == current else "secondary",
+            on_click=go_to,
+            args=(page,),
+        )
+
+
+@st.cache_data(ttl=1800)
+def load_comparison(user_email: str, market: str):
+    """Growth vs the index, plus XIRR, for one market's trades."""
+    trades = [
+        t for t in load_trades(user_email)
+        if is_indian(t.symbol) == (market == "India")
+    ]
+    if not trades:
+        return None, None
+
+    benchmark_symbol, benchmark_name = BENCHMARKS[market]
+    growth = portfolio_vs_benchmark(trades, benchmark_symbol, benchmark_name)
+
+    current_value = sum(
+        value_holding(h)["market_value"]
+        for h in build_holdings(trades).values()
+        if h.quantity > 0
+    )
+    cashflows = [
+        (t.trade_date, -t.quantity * t.price if t.side == "BUY" else t.quantity * t.price)
+        for t in trades
+    ]
+    cashflows.append((date.today(), current_value))
+    first_trade = min(t.trade_date for t in trades)
+    annual = xirr(cashflows) if (date.today() - first_trade).days >= 90 else None
+    return growth, annual
+
+
+def show_comparison_page(user_email: str) -> None:
+    """The You vs Market page."""
+    st.markdown("## You vs the market")
+    st.caption(
+        "Your returns compared with the index over the same days. Returns are time-weighted, "
+        "so adding or withdrawing money doesn't distort the comparison."
+    )
+
+    india_tab, us_tab = st.tabs(["🇮🇳 India vs NIFTY 50", "🇺🇸 US vs S&P 500"])
+    for tab, market in ((india_tab, "India"), (us_tab, "US")):
+        with tab:
+            growth, annual = load_comparison(user_email, market)
+            if growth is None:
+                st.info(
+                    "Not enough history yet. The comparison appears once your "
+                    "investments have about a week of trading days."
+                )
+                continue
+
+            name = BENCHMARKS[market][1]
+            yours = growth["Your portfolio"].iloc[-1]
+            index_return = growth[name].iloc[-1]
+
+            c1, c2, c3 = st.columns(3)
+            with c1.container(border=True):
+                st.metric("Your return", f"{yours:+.2f}%")
+            with c2.container(border=True):
+                st.metric(f"{name} return", f"{index_return:+.2f}%")
+            with c3.container(border=True):
+                st.metric("XIRR (yearly)", f"{annual * 100:+.2f}%" if annual is not None else "—")
+
+            gap = yours - index_return
+            st.caption(
+                "XIRR is your yearly return, accounting for when each rupee went in. "
+                "It appears once your investments are at least 3 months old, because "
+                "a yearly rate over a few days or weeks is misleading."
+            )
+
+            fig = go.Figure()
+            fig.add_trace(go.Scatter(
+                x=growth.index, y=growth["Your portfolio"], name="Your portfolio",
+                line=dict(color=SIGNAL_BLUE, width=3),
+            ))
+            fig.add_trace(go.Scatter(
+                x=growth.index, y=growth[name], name=name,
+                line=dict(color="#C9D2E0", width=2, dash="dash"),
+            ))
+            fig.update_layout(
+                height=460,
+                paper_bgcolor="rgba(0,0,0,0)",
+                plot_bgcolor="rgba(0,0,0,0)",
+                font_color="#E6EBF2",
+                margin=dict(t=10, b=10, l=10, r=10),
+                legend=dict(orientation="h", y=1.08),
+                xaxis=dict(gridcolor="#13233F"),
+                yaxis=dict(gridcolor="#13233F", ticksuffix="%", side="right"),
+            )
+            st.plotly_chart(fig, key=f"compare_{market}")
+            st.caption(
+                "XIRR is your yearly return, accounting for when each rupee went in. "
+                "For holdings under a year it's scaled up to a yearly rate, so it can look large."
+            )
+
+
+current_page = st.query_params.get("page", "portfolio")
+show_nav(current_page)
+
 selected_stock = st.query_params.get("stock")
 if selected_stock:
     show_stock_page(selected_stock, user_email)
+    st.stop()
+
+if current_page == "market":
+    show_comparison_page(user_email)
+    st.stop()
+
+if current_page in ("brief", "health"):
+    st.info("✨ Coming soon. This page arrives in Week 3.")
     st.stop()
 
 INDICES = {
