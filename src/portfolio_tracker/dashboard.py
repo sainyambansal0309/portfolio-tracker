@@ -125,8 +125,47 @@ def show_landing() -> None:
         column.caption(text)
 
     st.divider()
-    st.caption("Built by Sainyam Bansal · Prices may be delayed · For tracking only, not investment advice")
+    st.caption(
+        "Built by Sainyam Bansal · Prices may be delayed · "
+        "For tracking only, not investment advice · [Privacy policy](/?page=privacy)"
+    )
 
+PRIVACY_CONTACT = "sainyam.bansal0309@gmail.com"
+
+PRIVACY_TEXT = f"""
+## Privacy policy
+_Last updated: 19 December 2026_
+
+Jarvis is a personal portfolio tracker built by Sainyam Bansal.
+
+### What we collect
+- **Your Google account name and email**, when you sign in with Google. We use them only to identify your account.
+- **The trades you place in Jarvis**: stock, buy or sell, quantity, price and date.
+
+### How we use it
+Only to show you your own portfolio, profit and loss, and charts. Each person can see only their own trades.
+
+### Where it's stored
+In a PostgreSQL database hosted by Neon. The app runs on Streamlit Community Cloud.
+
+### What we don't do
+We don't sell or share your data or show ads. We don't access your Google contacts, files or anything else in your Google account.
+
+### Market data
+Prices come from Yahoo Finance and Finnhub. Only stock symbols are sent to them, never your personal information.
+
+### Deleting your data
+You can delete your trades at any time under Manage trades. To delete all your data, email {PRIVACY_CONTACT}.
+
+### Not investment advice
+Jarvis is for tracking only. Prices may be delayed, and nothing here is investment advice.
+"""
+
+if st.query_params.get("page") == "privacy":
+    show_banner()
+    st.button("← Back", on_click=st.query_params.clear)
+    st.markdown(PRIVACY_TEXT)
+    st.stop()
 
 is_demo = st.session_state.get("demo", False)
 
