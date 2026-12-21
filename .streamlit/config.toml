@@ -1,7 +1,10 @@
 [theme]
 base = "dark"
 primaryColor = "#3B82F6"
-backgroundColor = "#0A1628"
-secondaryBackgroundColor = "#13233F"
+backgroundColor = "#070B14"
+secondaryBackgroundColor = "#0E1524"
 textColor = "#E6EBF2"
 font = "sans serif"
+borderColor = "#1C2638"
+baseRadius = "10px"
+linkColor = "#93B4F5"

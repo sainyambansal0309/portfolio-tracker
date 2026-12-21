@@ -1,4 +1,4 @@
-from datetime import date
+from datetime import date, datetime, timedelta, timezone
 
 import pandas as pd
 import streamlit as st
@@ -14,8 +14,11 @@ from portfolio_tracker.prices import get_latest_price
 from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_trade
 from pathlib import Path
 from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
+from portfolio_tracker.styles import inject_styles
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
+inject_styles()
+
 @st.cache_resource
 def init_database() -> bool:
     """Create or upgrade the database tables once, when the app starts."""
@@ -26,7 +29,9 @@ def init_database() -> bool:
 init_database()
 
 NAVY = "#0B1F3A"
-CARD_NAVY = "#13233F"
+CARD_NAVY = "#0E1524"
+BORDER = "#1C2638"
+MUTED = "#8A96AD"
 BRAND_BLUE = "#1E3A8A"
 SIGNAL_BLUE = "#3B82F6"
 SOFT_TEXT = "#C9D2E0"
@@ -61,17 +66,8 @@ def logo_html(height: int = 40) -> str:
 
 
 def show_banner() -> None:
-    """The slim logo bar shown at the top of the app."""
-    st.html(
-        f"""
-        <div style="background:linear-gradient(135deg, {CARD_NAVY} 0%, {BRAND_BLUE} 100%);
-                    padding:18px 28px; border-radius:12px; margin-bottom:20px;
-                    display:flex; align-items:center; gap:18px;">
-            {logo_html(34)}
-            <span style="color:{SOFT_TEXT}; font-size:15px;">Your portfolio, live.</span>
-        </div>
-        """
-    )
+    """Just the logo, for the landing and privacy pages."""
+    st.html(f'<div style="padding:4px 0 12px;">{logo_html(28)}</div>')
 
 
 def start_demo() -> None:
@@ -105,9 +101,9 @@ def show_landing() -> None:
 
     st.markdown("")
     features = [
-        ("📈 Live", "Prices from NSE, BSE, NASDAQ and NYSE, updated through the trading day."),
-        ("🧭 Clear", "Indian and US holdings side by side, each in its own currency, plus one view in rupees."),
-        ("🔐 Private", "Sign in with Google. Your trades are visible only to you."),
+        ("Live prices", "Prices from NSE, BSE, NASDAQ and NYSE, updated through the trading day."),
+        ("Two markets, kept apart", "Indian and US holdings side by side, each in its own currency, plus one view in rupees."),
+        ("Private by default", "Sign in with Google. Your trades are visible only to you."),
     ]
     for column, (title, text) in zip(st.columns(3), features):
         with column.container(border=True):
@@ -173,19 +169,10 @@ if not st.user.is_logged_in and not is_demo:
     show_landing()
     st.stop()
 
-show_banner()
-
 if is_demo and not st.user.is_logged_in:
     user_email = DEMO_EMAIL
-    st.info("👀 You're exploring a demo portfolio. Sign in with Google to track your own.")
-    login_col, exit_col, _ = st.columns([1, 1, 4])
-    login_col.button("Continue with Google", type="primary", on_click=st.login, key="demo_login")
-    exit_col.button("Exit demo", on_click=exit_demo)
 else:
     user_email = st.user.email
-    user_col, logout_col = st.columns([5, 1])
-    user_col.caption(f"Signed in as **{st.user.name}** · {user_email}")
-    logout_col.button("Log out", on_click=st.logout)
 
 PERIODS = {
     "1D": ("1d", "5m"),
@@ -303,11 +290,12 @@ def show_stock_page(symbol: str, user_email: str) -> None:
 
 
 NAV_ITEMS = [
-    ("portfolio", "🏠 Portfolio"),
-    ("market", "📊 You vs Market"),
-    ("brief", "📰 Daily Brief"),
-    ("health", "🩺 Health Score"),
+    ("portfolio", "Portfolio"),
+    ("market", "You vs Market"),
+    ("brief", "Daily Brief"),
+    ("health", "Health Score"),
 ]
+IST = timezone(timedelta(hours=5, minutes=30))
 BENCHMARKS = {"India": ("^NSEI", "NIFTY 50"), "US": ("^GSPC", "S&P 500")}
 
 
@@ -320,17 +308,64 @@ def go_to(page: str) -> None:
         st.session_state.pop(key, None)
 
 
-def show_nav(current: str) -> None:
-    """The row of page buttons under the banner."""
-    columns = st.columns([1, 1, 1, 1, 2])
-    for column, (page, label) in zip(columns, NAV_ITEMS):
-        column.button(
-            label,
-            key=f"nav_{page}",
-            type="primary" if page == current else "secondary",
-            on_click=go_to,
-            args=(page,),
+def show_header(current: str) -> None:
+    """Top bar: logo on the left, page pills in the middle, account menu on the right."""
+    logo_col, nav_col, account_col = st.columns([1.2, 3, 1.2], vertical_alignment="center")
+    logo_col.html(logo_html(26))
+
+    labels = dict(NAV_ITEMS)
+    with nav_col:
+        choice = st.segmented_control(
+            "Pages",
+            options=list(labels),
+            format_func=labels.get,
+            default=current,
+            label_visibility="collapsed",
+            key=f"nav_{current}",
         )
+    if choice and choice != current:
+        go_to(choice)
+        st.rerun()
+
+    with account_col:
+        if is_demo and not st.user.is_logged_in:
+            with st.popover("Demo account", width="stretch"):
+                st.caption("You're looking at a sample portfolio. Sign in to track your own.")
+                st.button("Continue with Google", type="primary", on_click=st.login, key="demo_login")
+                st.button("Exit demo", on_click=exit_demo)
+        else:
+            first_name = (st.user.name or "Account").split()[0]
+            with st.popover(first_name, width="stretch"):
+                st.caption(st.user.email)
+                st.button("Log out", on_click=st.logout)
+
+
+def market_status() -> str:
+    """NSE is open 9:15 to 15:30 IST, Monday to Friday (holidays not counted)."""
+    now = datetime.now(IST)
+    minutes = now.hour * 60 + now.minute
+    is_open = now.weekday() < 5 and 9 * 60 + 15 <= minutes <= 15 * 60 + 30
+    dot = "#22C55E" if is_open else "#64748B"
+    word = "open" if is_open else "closed"
+    return (
+        f'<span style="display:inline-flex;align-items:center;gap:8px;color:{MUTED};font-size:13px;">'
+        f'<span style="width:8px;height:8px;border-radius:50%;background:{dot};"></span>NSE {word}</span>'
+    )
+
+
+def show_greeting() -> None:
+    """Date, a time-of-day greeting with the user's first name, and the market status."""
+    now = datetime.now(IST)
+    part = "morning" if now.hour < 12 else "afternoon" if now.hour < 17 else "evening"
+    if st.user.is_logged_in:
+        name = (st.user.name or "").split()[0] or "there"
+    else:
+        name = "there"
+    text_col, status_col = st.columns([4, 1], vertical_alignment="bottom")
+    with text_col:
+        st.caption(f"{now:%A}, {now.day} {now:%B}")
+        st.markdown(f"## Good {part}, {name}")
+    status_col.html(f'<div style="text-align:right;padding-bottom:14px;">{market_status()}</div>')
 
 
 @st.cache_data(ttl=1800)
@@ -369,7 +404,7 @@ def show_comparison_page(user_email: str) -> None:
         "so adding or withdrawing money doesn't distort the comparison."
     )
 
-    india_tab, us_tab = st.tabs(["🇮🇳 India vs NIFTY 50", "🇺🇸 US vs S&P 500"])
+    india_tab, us_tab = st.tabs(["India vs NIFTY 50", "US vs S&P 500"])
     for tab, market in ((india_tab, "India"), (us_tab, "US")):
         with tab:
             growth, annual = load_comparison(user_email, market)
@@ -385,11 +420,11 @@ def show_comparison_page(user_email: str) -> None:
             index_return = growth[name].iloc[-1]
 
             c1, c2, c3 = st.columns(3)
-            with c1.container(border=True):
+            with c1.container(key=f"card_{market}_yours"):
                 st.metric("Your return", f"{yours:+.2f}%")
-            with c2.container(border=True):
+            with c2.container(key=f"card_{market}_index"):
                 st.metric(f"{name} return", f"{index_return:+.2f}%")
-            with c3.container(border=True):
+            with c3.container(key=f"card_{market}_xirr"):
                 st.metric("XIRR (yearly)", f"{annual * 100:+.2f}%" if annual is not None else "—")
 
             gap = yours - index_return
@@ -419,14 +454,10 @@ def show_comparison_page(user_email: str) -> None:
                 yaxis=dict(gridcolor="#13233F", ticksuffix="%", side="right"),
             )
             st.plotly_chart(fig, key=f"compare_{market}")
-            st.caption(
-                "XIRR is your yearly return, accounting for when each rupee went in. "
-                "For holdings under a year it's scaled up to a yearly rate, so it can look large."
-            )
 
 
 current_page = st.query_params.get("page", "portfolio")
-show_nav(current_page)
+show_header(current_page)
 
 selected_stock = st.query_params.get("stock")
 if selected_stock:
@@ -438,7 +469,7 @@ if current_page == "market":
     st.stop()
 
 if current_page in ("brief", "health"):
-    st.info("✨ Coming soon. This page arrives in Week 3.")
+    st.info("Coming soon. This page arrives in Week 3.")
     st.stop()
 
 INDICES = {
@@ -459,10 +490,12 @@ def load_index(symbol: str) -> tuple[float, float]:
     return last, (last - previous) / previous * 100
 
 
+show_greeting()
+
 st.markdown("##### Markets today")
 index_columns = st.columns(len(INDICES))
 for column, (name, symbol) in zip(index_columns, INDICES.items()):
-    with column.container(border=True):
+    with column.container(key=f"card_index_{symbol}"):
         try:
             level, change = load_index(symbol)
             st.metric(name, f"{level:,.2f}", f"{change:+.2f}%")
@@ -486,20 +519,20 @@ def load_usd_inr() -> float:
     return rate
 
 
-def show_totals(invested: float, value_now: float, total_pnl: float, sign: str) -> None:
-    """Three summary cards in one currency."""
+def show_totals(invested: float, value_now: float, total_pnl: float, sign: str, name: str) -> None:
+    """Three summary cards in one currency. `name` keeps each set of cards unique."""
     pnl_pct = total_pnl / invested * 100 if invested else 0.0
     col1, col2, col3 = st.columns(3)
-    with col1.container(border=True):
+    with col1.container(key=f"card_{name}_invested"):
         st.metric("Invested", f"{sign}{invested:,.2f}")
-    with col2.container(border=True):
+    with col2.container(key=f"card_{name}_value"):
         st.metric("Current value", f"{sign}{value_now:,.2f}")
-    with col3.container(border=True):
+    with col3.container(key=f"card_{name}_pnl"):
         st.metric("Unrealised P&L", f"{sign}{total_pnl:,.2f}", f"{pnl_pct:+.2f}%")
 
 
 st.markdown("##### Your portfolio")
-if st.button("🔄 Refresh prices"):
+if st.button("Refresh prices"):
     st.cache_data.clear()
 
 @st.cache_data(ttl=3600)
@@ -517,11 +550,11 @@ def live_quote(symbol: str) -> dict:
 if "flash" in st.session_state:
     st.success(st.session_state.pop("flash"))
 
-with st.expander("✏️ Manage trades"):
+with st.expander("Buy / Sell or delete a trade"):
     add_tab, delete_tab = st.tabs(["Buy / Sell", "Delete a trade"])
 
     with add_tab:
-        query = st.text_input("🔍 Search for a stock", placeholder="e.g. Infosys, Reliance, Apple")
+        query = st.text_input("Search for a stock", placeholder="e.g. Infosys, Reliance, Apple")
 
         if query.strip():
             matches = find_stocks(query)
@@ -575,7 +608,7 @@ with st.expander("✏️ Manage trades"):
 
             if deleted:
                 try:
-                    remove_trade(chosen_id)
+                    remove_trade(chosen_id, user_email)
                 except (ValueError, TradeNotFoundError) as error:
                     st.error(str(error))
                 else:
@@ -585,7 +618,7 @@ with st.expander("✏️ Manage trades"):
 
 df = load_portfolio(user_email)
 if df.empty:
-    st.info("Your portfolio is empty. Open ✏️ Manage trades above to place your first order.")
+    st.info("Your portfolio is empty. Open 'Buy / Sell or delete a trade' above to place your first order.")
     st.stop()
 
 usd_inr = load_usd_inr()
@@ -597,6 +630,7 @@ show_totals(
     india["market_value"].sum() + us["market_value"].sum() * usd_inr,
     india["unrealized_pnl"].sum() + us["unrealized_pnl"].sum() * usd_inr,
     "₹",
+    "overall",
 )
 st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
 
@@ -673,6 +707,7 @@ def show_market(df_market: pd.DataFrame, sign: str) -> None:
         df_market["market_value"].sum(),
         df_market["unrealized_pnl"].sum(),
         sign,
+        "india" if sign == "₹" else "us",
     )
 
     st.markdown("**Holdings**")
@@ -687,7 +722,7 @@ def show_market(df_market: pd.DataFrame, sign: str) -> None:
     if event.selection.rows:
         st.query_params["stock"] = df_market.iloc[event.selection.rows[0]]["symbol"]
         st.rerun()
-    st.caption("👆 Click a holding to open its chart.")
+    st.caption("Click a holding to open its chart.")
 
     st.markdown(f"**Allocation ({sign})**")
     st.bar_chart(df_market.set_index("symbol")["market_value"], color=DEEP_BLUE)
