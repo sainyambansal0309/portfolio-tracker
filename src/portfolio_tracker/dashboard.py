@@ -17,13 +17,13 @@ from portfolio_tracker.services import record_trade
 from pathlib import Path
 from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
 import portfolio_tracker.analytics as analytics
-from portfolio_tracker.styles import inject_styles
+from portfolio_tracker.styles import inject_styles, jarvis_icon
 from portfolio_tracker.formatting import group_indian, money, pct
 from portfolio_tracker.fundamentals import key_stats, quarterly_results
 from portfolio_tracker.health import health_checks, score_label, total_score
 from portfolio_tracker.news import company_news
 
-st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
+st.set_page_config(page_title="Jarvis", page_icon=jarvis_icon(), layout="wide")
 inject_styles()
 
 @st.cache_resource(show_spinner=False)
