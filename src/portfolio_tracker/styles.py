@@ -39,6 +39,9 @@ header[data-testid="stHeader"] { background: transparent; }
 /* Softer captions and buttons */
 [data-testid="stCaptionContainer"] { color: #8A96AD; }
 .stButton button, [data-testid="stPopover"] button { border-radius: 10px; font-weight: 500; }
+/* Buy button green, Sell button red */
+.st-key-submit_BUY button { background: #16A34A !important; border-color: #16A34A !important; color: #FFFFFF !important; }
+.st-key-submit_SELL button { background: #DC2626 !important; border-color: #DC2626 !important; color: #FFFFFF !important; }
 </style>
 """
 

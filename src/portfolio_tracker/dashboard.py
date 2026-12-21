@@ -319,7 +319,7 @@ def show_header(current: str) -> None:
             "Pages",
             options=list(labels),
             format_func=labels.get,
-            default=current,
+            default=current if current in labels else None,
             label_visibility="collapsed",
             key=f"nav_{current}",
         )
@@ -540,72 +540,148 @@ def colour_for(number: float) -> str:
     return UP if number > 0 else DOWN if number < 0 else MUTED
 
 
-def show_trade_box(user_email: str) -> None:
-    """Buy, sell or delete trades. (Moves to its own page in Step 3.)"""
-    with st.expander("Buy / Sell or delete a trade"):
-        add_tab, delete_tab = st.tabs(["Buy / Sell", "Delete a trade"])
+def order_summary(price: float, quantity: int, side: str, sign: str) -> str:
+    """Price × quantity = what you pay (buy) or receive (sell)."""
+    total = price * quantity
+    label = "You pay" if side == "BUY" else "You receive"
+    row = 'display:flex;justify-content:space-between;font-size:13px;'
+    return (
+        f'<div style="display:flex;flex-direction:column;gap:10px;border-top:1px solid {BORDER};padding-top:14px;">'
+        f'<div style="{row}"><span style="color:{MUTED}">Price</span><span>{money(price, sign)}</span></div>'
+        f'<div style="{row}"><span style="color:{MUTED}">Quantity</span><span>× {quantity}</span></div>'
+        f'<div style="{row}font-size:17px;font-weight:600;margin-top:4px;"><span>{label}</span>'
+        f'<span style="font-variant-numeric:tabular-nums;">{money(total, sign)}</span></div></div>'
+    )
 
-        with add_tab:
-            query = st.text_input("Search for a stock", placeholder="e.g. Infosys, Reliance, Apple")
 
-            if query.strip():
-                matches = find_stocks(query)
-                if not matches:
-                    st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
+def show_recent_trades(user_email: str) -> None:
+    """Your latest trades, newest first, with a way to delete one."""
+    trades = list_trades(user_email)
+    with st.container(key="card_recent"):
+        st.markdown("**Recent trades**")
+        if not trades:
+            st.caption("No trades yet.")
+            return
+        trades = sorted(trades, key=lambda t: (t["trade_date"], t["id"]), reverse=True)
+        table = pd.DataFrame({
+            "Date": [f"{t['trade_date']:%d %b %Y}" for t in trades],
+            "Side": [t["side"] for t in trades],
+            "Qty": [float(t["quantity"]) for t in trades],
+            "Price": [money(float(t["price"]), "₹" if is_indian(t["symbol"]) else "$") for t in trades],
+            "Stock": [t["symbol"] for t in trades],
+        })
+        styled = (
+            table.style
+            .format({"Qty": "{:g}"})
+            .map(lambda v: f"color: {UP if v == 'BUY' else DOWN}; font-weight: 600", subset=["Side"])
+        )
+        st.dataframe(styled, hide_index=True, width="stretch", height=min(400, 38 + 35 * len(table)))
+
+        with st.expander("Delete a trade"):
+            labels = {
+                t["id"]: f"{t['trade_date']:%d %b %Y} · {t['side']} {float(t['quantity']):g} "
+                         f"{t['symbol']} @ {float(t['price']):,.2f}"
+                for t in trades
+            }
+            chosen_id = st.selectbox("Choose a trade", options=list(labels), format_func=labels.get)
+            if st.button("Delete trade", key="delete_trade"):
+                try:
+                    remove_trade(chosen_id, user_email)
+                except (ValueError, TradeNotFoundError) as error:
+                    st.error(str(error))
                 else:
-                    options = {m["symbol"]: f"{m['name']} · {m['symbol']} · {m['exchange']}" for m in matches}
-                    chosen = st.selectbox("Choose the stock", options=list(options), format_func=options.get)
+                    st.session_state["flash"] = "Trade deleted."
+                    st.cache_data.clear()
+                    st.rerun()
 
-                    quote = live_quote(chosen)
-                    sign = "₹" if is_indian(chosen) else "$"
-                    st.metric("Live price", money(quote["price"], sign))
-                    st.caption(f"As of {quote['as_of']}")
 
-                    with st.form("place_order", clear_on_submit=True):
-                        c1, c2 = st.columns(2)
-                        side = c1.selectbox("Buy / Sell", ["BUY", "SELL"])
-                        quantity = c2.number_input("Quantity", min_value=1, step=1)
-                        placed = st.form_submit_button("Place order", type="primary")
+def show_trade_page(user_email: str) -> None:
+    """Search a stock, see its live price, choose Buy or Sell and a quantity, confirm."""
+    st.button("← Back to portfolio", on_click=go_to, args=("portfolio",), key="trade_back")
+    st.markdown("## Buy or sell")
+    if "flash" in st.session_state:
+        st.success(st.session_state.pop("flash"))
 
-                    if placed:
-                        try:
-                            trade_id = record_trade(
-                                Trade(chosen, side, float(quantity), quote["price"], date.today()),
-                                user_email,
-                            )
-                        except ValueError as error:
-                            st.error(str(error))
-                        else:
-                            st.session_state["flash"] = (
-                                f"Order placed: {side} {quantity} {chosen} "
-                                f"@ {money(quote['price'], sign)} (trade #{trade_id})"
-                            )
-                            st.cache_data.clear()
-                            st.rerun()
+    left, right = st.columns([1.6, 1], gap="medium")
 
-        with delete_tab:
-            trades = list_trades(user_email)
-            if not trades:
-                st.info("No trades to delete yet.")
+    chosen = None
+    with left.container(key="card_search"):
+        query = st.text_input(
+            "Search any NSE, BSE, NASDAQ or NYSE stock",
+            placeholder="e.g. Infosys, Reliance, Apple",
+            key="trade_query",
+        )
+        if query.strip():
+            matches = find_stocks(query)
+            if not matches:
+                st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
             else:
-                labels = {
-                    t["id"]: f"#{t['id']} · {t['side']} {t['quantity']:g} {t['symbol']} "
-                             f"@ {t['price']:,.2f} on {t['trade_date']}"
-                    for t in trades
-                }
-                with st.form("delete_trade"):
-                    chosen_id = st.selectbox("Choose a trade", options=list(labels), format_func=labels.get)
-                    deleted = st.form_submit_button("Delete trade")
+                found = {m["symbol"]: m for m in matches}
+                chosen = st.radio(
+                    "Results",
+                    options=list(found),
+                    format_func=lambda s: f"{found[s]['name']}  ·  {s}  ·  {found[s]['exchange']}",
+                    label_visibility="collapsed",
+                    key="trade_pick",
+                )
 
-                if deleted:
-                    try:
-                        remove_trade(chosen_id, user_email)
-                    except (ValueError, TradeNotFoundError) as error:
-                        st.error(str(error))
-                    else:
-                        st.session_state["flash"] = f"Trade #{chosen_id} deleted."
-                        st.cache_data.clear()
-                        st.rerun()
+    if chosen is None:
+        with right.container(key="card_order_empty"):
+            st.markdown("**Your order**")
+            st.caption("Search for a stock by its name, then pick it from the list.")
+        show_recent_trades(user_email)
+        return
+
+    sign = "₹" if is_indian(chosen) else "$"
+    short = chosen.removesuffix(".NS").removesuffix(".BO")
+    try:
+        quote = live_quote(chosen)
+    except Exception:
+        st.error("Couldn't load the live price for this stock right now. Try again in a minute.")
+        return
+    price = float(quote["price"])
+
+    holding = build_holdings(load_trades(user_email)).get(chosen)
+    if holding and holding.quantity > 0:
+        held = f"You hold {holding.quantity:g} shares · avg {money(holding.avg_cost, sign)}"
+    else:
+        held = "You don't hold this stock yet"
+
+    with left.container(key="card_selected"):
+        st.html(
+            f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">'
+            f'<div><div style="font-size:18px;font-weight:600;">{load_company_name(chosen)}</div>'
+            f'<div style="font-size:12px;color:{MUTED};margin-top:4px;">{chosen} · {exchange_label(chosen)}</div></div>'
+            f'<div style="text-align:right;"><div style="font-size:28px;font-weight:600;'
+            f'font-variant-numeric:tabular-nums;">{money(price, sign)}</div>'
+            f'<div style="font-size:12px;color:{MUTED};margin-top:2px;">Live price · as of {quote["as_of"]}</div></div></div>'
+            f'<div style="font-size:12px;color:{MUTED};margin-top:14px;">{held}</div>'
+        )
+
+    with right.container(key="card_order"):
+        side = st.segmented_control(
+            "Side", ["BUY", "SELL"], format_func={"BUY": "Buy", "SELL": "Sell"}.get,
+            default="BUY", label_visibility="collapsed", key="trade_side", width="stretch",
+        ) or "BUY"
+        quantity = int(st.number_input("Quantity", min_value=1, step=1, value=1, key="trade_qty"))
+        st.html(order_summary(price, quantity, side, sign))
+        action = "Buy" if side == "BUY" else "Sell"
+        if st.button(f"{action} {quantity} {short}", key=f"submit_{side}", type="primary", width="stretch"):
+            try:
+                record_trade(Trade(chosen, side, float(quantity), price, date.today()), user_email)
+            except ValueError as error:
+                st.error(str(error))
+            else:
+                st.session_state["flash"] = (
+                    f"Done: {action.lower()} {quantity} {short} at {money(price, sign)}, "
+                    f"total {money(price * quantity, sign)}."
+                )
+                st.cache_data.clear()
+                st.rerun()
+        st.caption("Jarvis records the trade in your tracker at the live price. "
+                   "It does not place a real order with a broker.")
+
+    show_recent_trades(user_email)
 
 
 def performance_chart(growth: pd.DataFrame, index_name: str) -> go.Figure:
@@ -753,6 +829,13 @@ def show_holdings(view: pd.DataFrame, sign: str) -> None:
     st.caption("Click a holding to open its chart.")
 
 
+# ---------------------------------------------------------------- the trade page
+
+if current_page == "trade":
+    show_trade_page(user_email)
+    st.stop()
+
+
 # ---------------------------------------------------------------- the dashboard page
 
 greeting_col, switch_col = st.columns([4, 1], vertical_alignment="bottom")
@@ -764,8 +847,8 @@ if "flash" in st.session_state:
 
 df = load_portfolio(user_email)
 if df.empty:
-    st.html(kpi_card("Your portfolio", money(0, "₹", 0), "Add your first trade below to get started."))
-    show_trade_box(user_email)
+    st.html(kpi_card("Your portfolio", money(0, "₹", 0), "Buy your first stock to get started."))
+    st.button("Buy your first stock", type="primary", on_click=go_to, args=("trade",))
     st.stop()
 
 markets = [m for m in ("India", "US") if (df["market"] == m).any()]
@@ -836,7 +919,9 @@ with chart_col.container(key="card_performance"):
         )
         st.plotly_chart(performance_chart(growth, index_name), key="performance_chart")
 with holdings_col.container(key="card_holdings"):
-    st.markdown("**Holdings**")
+    title_col, button_col = st.columns([2, 1], vertical_alignment="center")
+    title_col.markdown("**Holdings**")
+    button_col.button("Buy / Sell", key="open_trade", on_click=go_to, args=("trade",), width="stretch")
     show_holdings(view, sign)
 
 # Row 3: sectors, movers, brief
@@ -855,7 +940,6 @@ st.caption(
     f"Everything together: {money(total_inr, '₹', 0)} across India and US "
     f"(1 USD = ₹{usd_inr:.2f}). Prices refresh every 5 minutes."
 )
-show_trade_box(user_email)
 if st.button("Refresh prices"):
     st.cache_data.clear()
     st.rerun()
