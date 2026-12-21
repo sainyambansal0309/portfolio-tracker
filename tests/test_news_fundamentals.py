@@ -4,7 +4,7 @@ import pandas as pd
 import pytest
 
 from portfolio_tracker.fundamentals import key_stats, quarter_label, quarterly_results
-from portfolio_tracker.news import clean_company_name, mentions_company, parse_finnhub, parse_google_rss, tag_for
+from portfolio_tracker.news import clean_company_name, mentions_company, parse_finnhub, parse_google_rss, tag_for,_tidy
 
 RSS = """<rss><channel>
 <item><title>Reliance Q2 results: net profit rises 9% - The Economic Times</title>
@@ -79,3 +79,15 @@ def test_only_news_that_names_the_company():
     assert mentions_company("AAPL hits record high", words)
     assert not mentions_company("Early Netflix Investor Believes This $9 Healthcare Stock Could 10X", words)
     assert not mentions_company("Pineapple prices rise", words)
+
+    
+
+def test_price_prediction_pages_are_dropped():
+    from datetime import datetime, timezone
+    when = datetime(2026, 12, 20, tzinfo=timezone.utc)
+    items = [
+        {"title": "Tata Chemicals Limited Stock Price Prediction: Today, Tomorrow, Next Week", "published": when},
+        {"title": "Tata Power stock falls 4.7% as Singapore court dismisses Kleros challenge", "published": when},
+    ]
+    kept = _tidy(items, 10)
+    assert [i["title"] for i in kept] == [items[1]["title"]]

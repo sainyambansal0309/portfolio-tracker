@@ -28,6 +28,11 @@ TAGS = {
     "Analysts": ["target price", "target", "rating", "upgrade", "downgrade", "brokerage", "analyst", "outperform"],
     "Dividends": ["dividend", "bonus", "split", "buyback", "record date"],
 }
+# Search-bait pages that aren't news: price "predictions" and auto-generated forecast pages.
+NOT_NEWS = re.compile(
+    r"price prediction|stock forecast|earnings date, reports and estimates|share price today live",
+    re.I,
+)
 
 
 def clean_company_name(name: str) -> str:
@@ -53,6 +58,8 @@ def _tidy(items: list[dict], limit: int) -> list[dict]:
     """Newest first, no repeated headlines."""
     seen, result = set(), []
     for item in sorted(items, key=lambda i: i["published"], reverse=True):
+        if NOT_NEWS.search(item["title"]):
+            continue
         key = re.sub(r"\W+", "", item["title"].lower())[:80]
         if key and key not in seen:
             seen.add(key)
