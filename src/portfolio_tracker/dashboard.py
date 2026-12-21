@@ -10,16 +10,17 @@ from portfolio_tracker.db import DEMO_EMAIL, create_tables, list_trades, load_tr
 from portfolio_tracker.market_data import get_price, is_indian, search_stocks
 from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
 from portfolio_tracker.prices import get_latest_price
-from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_trade
+from portfolio_tracker.services import record_trade
 from pathlib import Path
 from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
+import portfolio_tracker.analytics as analytics
 from portfolio_tracker.styles import inject_styles
 from portfolio_tracker.formatting import money, pct
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
 inject_styles()
 
-@st.cache_resource
+@st.cache_resource(show_spinner=False)
 def init_database() -> bool:
     """Create or upgrade the database tables once, when the app starts."""
     create_tables()
@@ -27,6 +28,31 @@ def init_database() -> bool:
 
 
 init_database()
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def user_trades(user_email: str) -> list[Trade]:
+    """The user's trades from the database. Cleared after every new trade."""
+    return load_trades(user_email)
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def price_of(symbol: str) -> dict:
+    """Live price for one stock, kept for 5 minutes so pages load fast."""
+    return get_price(symbol)
+
+
+# Remember downloaded price histories for an hour, so the benchmark
+# comparison doesn't download them again after every trade.
+# (Streamlit re-runs this file on every click, so only wrap it the first time.)
+if not hasattr(analytics._daily_closes, "clear"):
+    analytics._daily_closes = st.cache_data(ttl=3600, show_spinner=False)(analytics._daily_closes)
+
+
+def refresh_after_trade() -> None:
+    """After a trade only the trade list and things built from it are out of date."""
+    user_trades.clear()
+    load_comparison.clear()
 
 NAVY = "#0B1F3A"
 CARD_NAVY = "#0E1524"
@@ -151,7 +177,7 @@ We don't sell or share your data or show ads. We don't access your Google contac
 Prices come from Yahoo Finance and Finnhub. Only stock symbols are sent to them, never your personal information.
 
 ### Deleting your data
-You can delete your trades at any time under Manage trades. To delete all your data, email {PRIVACY_CONTACT}.
+To delete a trade or all your data, email {PRIVACY_CONTACT}.
 
 ### Not investment advice
 Jarvis is for tracking only. Prices may be delayed, and nothing here is investment advice.
@@ -183,13 +209,13 @@ PERIODS = {
 }
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=300, show_spinner=False)
 def load_history(symbol: str, period: str, interval: str) -> pd.DataFrame:
     """Price history for the chart, refreshed every 5 minutes."""
     return yf.Ticker(symbol).history(period=period, interval=interval)
 
 
-@st.cache_data(ttl=86400)
+@st.cache_data(ttl=86400, show_spinner=False)
 def load_company_name(symbol: str) -> str:
     """The company's full name, remembered for a day."""
     try:
@@ -238,9 +264,9 @@ def show_stock_page(symbol: str, user_email: str) -> None:
     except Exception:
         st.warning("Couldn't load the live price right now.")
 
-    holding = build_holdings(load_trades(user_email)).get(symbol)
+    holding = build_holdings(user_trades(user_email)).get(symbol)
     if holding and holding.quantity > 0:
-        v = value_holding(holding)
+        v = value_holding(holding, price_of(symbol))
         c1, c2, c3, c4 = st.columns(4)
         c1.metric("Your quantity", f"{v['quantity']:g}")
         c2.metric("Avg cost", f"{sign}{v['avg_cost']:,.2f}")
@@ -367,11 +393,11 @@ def show_greeting() -> None:
     st.markdown(f"## Good {part}{name}")
 
 
-@st.cache_data(ttl=1800)
+@st.cache_data(ttl=1800, show_spinner=False)
 def load_comparison(user_email: str, market: str):
     """Growth vs the index, plus XIRR, for one market's trades."""
     trades = [
-        t for t in load_trades(user_email)
+        t for t in user_trades(user_email)
         if is_indian(t.symbol) == (market == "India")
     ]
     if not trades:
@@ -381,7 +407,7 @@ def load_comparison(user_email: str, market: str):
     growth = portfolio_vs_benchmark(trades, benchmark_symbol, benchmark_name)
 
     current_value = sum(
-        value_holding(h)["market_value"]
+        value_holding(h, price_of(h.symbol))["market_value"]
         for h in build_holdings(trades).values()
         if h.quantity > 0
     )
@@ -476,24 +502,26 @@ DOWN = "#F87171"
 SECTOR_COLOURS = ["#3B82F6", "#93B4F5", "#1E3A8A", "#60A5FA", "#4B5A75", "#2563EB", "#C9D2E0"]
 
 
-@st.cache_data(ttl=300)
 def load_portfolio(user_email: str) -> pd.DataFrame:
-    """Build holdings from the database and add live prices."""
-    holdings = build_holdings(load_trades(user_email))
-    df = pd.DataFrame([value_holding(h) for h in holdings.values()])
+    """Build holdings from the saved trades and add the saved live prices (fast)."""
+    holdings = build_holdings(user_trades(user_email))
+    df = pd.DataFrame([
+        value_holding(h, price_of(h.symbol) if h.quantity > 0 else None)
+        for h in holdings.values()
+    ])
     if not df.empty:
         df["market"] = df["symbol"].apply(lambda s: "India" if is_indian(s) else "US")
     return df[df["quantity"] > 0] if not df.empty else df
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=300, show_spinner=False)
 def load_usd_inr() -> float:
     """Live USD to INR exchange rate."""
     rate, _ = get_latest_price("USDINR=X")
     return rate
 
 
-@st.cache_data(ttl=300)
+@st.cache_data(ttl=300, show_spinner=False)
 def load_previous_close(symbol: str) -> float | None:
     """The closing price of the session before the latest one, for today's P&L."""
     try:
@@ -502,7 +530,7 @@ def load_previous_close(symbol: str) -> float | None:
         return None
 
 
-@st.cache_data(ttl=86400)
+@st.cache_data(ttl=86400, show_spinner=False)
 def load_sector(symbol: str) -> str:
     """A company's sector (e.g. Technology), remembered for a day."""
     try:
@@ -511,13 +539,13 @@ def load_sector(symbol: str) -> str:
         return "Other"
 
 
-@st.cache_data(ttl=3600)
+@st.cache_data(ttl=3600, show_spinner=False)
 def find_stocks(query: str) -> list[dict]:
     """Search results, remembered for an hour."""
     return search_stocks(query)
 
 
-@st.cache_data(ttl=60)
+@st.cache_data(ttl=60, show_spinner=False)
 def live_quote(symbol: str) -> dict:
     """Live price for one stock, refreshed every minute."""
     return get_price(symbol)
@@ -577,23 +605,6 @@ def show_recent_trades(user_email: str) -> None:
         )
         st.dataframe(styled, hide_index=True, width="stretch", height=min(400, 38 + 35 * len(table)))
 
-        with st.expander("Delete a trade"):
-            labels = {
-                t["id"]: f"{t['trade_date']:%d %b %Y} · {t['side']} {float(t['quantity']):g} "
-                         f"{t['symbol']} @ {float(t['price']):,.2f}"
-                for t in trades
-            }
-            chosen_id = st.selectbox("Choose a trade", options=list(labels), format_func=labels.get)
-            if st.button("Delete trade", key="delete_trade"):
-                try:
-                    remove_trade(chosen_id, user_email)
-                except (ValueError, TradeNotFoundError) as error:
-                    st.error(str(error))
-                else:
-                    st.session_state["flash"] = "Trade deleted."
-                    st.cache_data.clear()
-                    st.rerun()
-
 
 def show_trade_page(user_email: str) -> None:
     """Search a stock, see its live price, choose Buy or Sell and a quantity, confirm."""
@@ -641,7 +652,7 @@ def show_trade_page(user_email: str) -> None:
         return
     price = float(quote["price"])
 
-    holding = build_holdings(load_trades(user_email)).get(chosen)
+    holding = build_holdings(user_trades(user_email)).get(chosen)
     if holding and holding.quantity > 0:
         held = f"You hold {holding.quantity:g} shares · avg {money(holding.avg_cost, sign)}"
     else:
@@ -676,7 +687,7 @@ def show_trade_page(user_email: str) -> None:
                     f"Done: {action.lower()} {quantity} {short} at {money(price, sign)}, "
                     f"total {money(price * quantity, sign)}."
                 )
-                st.cache_data.clear()
+                refresh_after_trade()
                 st.rerun()
         st.caption("Jarvis records the trade in your tracker at the live price. "
                    "It does not place a real order with a broker.")
@@ -845,7 +856,8 @@ with greeting_col:
 if "flash" in st.session_state:
     st.success(st.session_state.pop("flash"))
 
-df = load_portfolio(user_email)
+with st.spinner("Getting live prices…"):
+    df = load_portfolio(user_email)
 if df.empty:
     st.html(kpi_card("Your portfolio", money(0, "₹", 0), "Buy your first stock to get started."))
     st.button("Buy your first stock", type="primary", on_click=go_to, args=("trade",))
@@ -866,10 +878,11 @@ sign = "₹" if market == "India" else "$"
 view = df[df["market"] == market].copy()
 view["short"] = view["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True)
 view["weight"] = view["market_value"] / view["market_value"].sum() * 100
-view["prev_close"] = view["symbol"].apply(load_previous_close)
+with st.spinner("Checking today's moves…"):
+    view["prev_close"] = view["symbol"].apply(load_previous_close)
+    view["sector"] = view["symbol"].apply(load_sector)
 view["day_pnl"] = (view["price"] - view["prev_close"]) * view["quantity"]
 view["day_pct"] = (view["price"] / view["prev_close"] - 1) * 100
-view["sector"] = view["symbol"].apply(load_sector)
 view = view.sort_values("weight", ascending=False).reset_index(drop=True)
 
 invested = view["invested"].sum()

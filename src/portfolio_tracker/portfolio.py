@@ -52,12 +52,16 @@ def build_holdings(trades: list[Trade]) -> dict[str, Holding]:
 
     return holdings
 
-def value_holding(holding: Holding) -> dict:
-    """Add live price, market value and unrealized P&L to a holding."""
+def value_holding(holding: Holding, quote: dict | None = None) -> dict:
+    """Add live price, market value and unrealized P&L to a holding.
+
+    Pass `quote` (from get_price) if you already have the price; otherwise it's fetched here.
+    """
     if holding.quantity == 0:
         price, as_of, market_value = 0.0, "-", 0.0
     else:
-        quote = get_price(holding.symbol)
+        if quote is None:
+            quote = get_price(holding.symbol)
         price, as_of = quote["price"], quote["as_of"]
         market_value = holding.quantity * price
 
