@@ -4,7 +4,6 @@ import pandas as pd
 import streamlit as st
 import yfinance as yf
 import base64
-import plotly.express as px
 import plotly.graph_objects as go
 
 from portfolio_tracker.db import DEMO_EMAIL, create_tables, list_trades, load_trades
@@ -15,6 +14,7 @@ from portfolio_tracker.services import TradeNotFoundError, record_trade, remove_
 from pathlib import Path
 from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
 from portfolio_tracker.styles import inject_styles
+from portfolio_tracker.formatting import money, pct
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
 inject_styles()
@@ -354,18 +354,17 @@ def market_status() -> str:
 
 
 def show_greeting() -> None:
-    """Date, a time-of-day greeting with the user's first name, and the market status."""
+    """Date and market status, then a time-of-day greeting with the user's first name."""
     now = datetime.now(IST)
     part = "morning" if now.hour < 12 else "afternoon" if now.hour < 17 else "evening"
-    if st.user.is_logged_in:
-        name = (st.user.name or "").split()[0] or "there"
-    else:
-        name = "there"
-    text_col, status_col = st.columns([4, 1], vertical_alignment="bottom")
-    with text_col:
-        st.caption(f"{now:%A}, {now.day} {now:%B}")
-        st.markdown(f"## Good {part}, {name}")
-    status_col.html(f'<div style="text-align:right;padding-bottom:14px;">{market_status()}</div>')
+    name = ""
+    if st.user.is_logged_in and st.user.name:
+        name = ", " + st.user.name.split()[0]
+    st.html(
+        f'<div style="display:flex;gap:18px;align-items:center;color:{MUTED};font-size:13px;margin-top:8px;">'
+        f'<span>{now:%A}, {now.day} {now:%B}</span>{market_status()}</div>'
+    )
+    st.markdown(f"## Good {part}{name}")
 
 
 @st.cache_data(ttl=1800)
@@ -472,35 +471,10 @@ if current_page in ("brief", "health"):
     st.info("Coming soon. This page arrives in Week 3.")
     st.stop()
 
-INDICES = {
-    "NIFTY 50": "^NSEI",
-    "SENSEX": "^BSESN",
-    "BANK NIFTY": "^NSEBANK",
-    "S&P 500": "^GSPC",
-    "NASDAQ": "^IXIC",
-}
+UP = "#4ADE80"
+DOWN = "#F87171"
+SECTOR_COLOURS = ["#3B82F6", "#93B4F5", "#1E3A8A", "#60A5FA", "#4B5A75", "#2563EB", "#C9D2E0"]
 
-
-@st.cache_data(ttl=300)
-def load_index(symbol: str) -> tuple[float, float]:
-    """Latest index level and % change vs the previous close."""
-    daily = yf.Ticker(symbol).history(period="5d")
-    last = float(daily["Close"].iloc[-1])
-    previous = float(daily["Close"].iloc[-2])
-    return last, (last - previous) / previous * 100
-
-
-show_greeting()
-
-st.markdown("##### Markets today")
-index_columns = st.columns(len(INDICES))
-for column, (name, symbol) in zip(index_columns, INDICES.items()):
-    with column.container(key=f"card_index_{symbol}"):
-        try:
-            level, change = load_index(symbol)
-            st.metric(name, f"{level:,.2f}", f"{change:+.2f}%")
-        except Exception:
-            st.metric(name, "—")
 
 @st.cache_data(ttl=300)
 def load_portfolio(user_email: str) -> pd.DataFrame:
@@ -519,21 +493,23 @@ def load_usd_inr() -> float:
     return rate
 
 
-def show_totals(invested: float, value_now: float, total_pnl: float, sign: str, name: str) -> None:
-    """Three summary cards in one currency. `name` keeps each set of cards unique."""
-    pnl_pct = total_pnl / invested * 100 if invested else 0.0
-    col1, col2, col3 = st.columns(3)
-    with col1.container(key=f"card_{name}_invested"):
-        st.metric("Invested", f"{sign}{invested:,.2f}")
-    with col2.container(key=f"card_{name}_value"):
-        st.metric("Current value", f"{sign}{value_now:,.2f}")
-    with col3.container(key=f"card_{name}_pnl"):
-        st.metric("Unrealised P&L", f"{sign}{total_pnl:,.2f}", f"{pnl_pct:+.2f}%")
+@st.cache_data(ttl=300)
+def load_previous_close(symbol: str) -> float | None:
+    """The closing price of the session before the latest one, for today's P&L."""
+    try:
+        return float(yf.Ticker(symbol).fast_info["previousClose"])
+    except Exception:
+        return None
 
 
-st.markdown("##### Your portfolio")
-if st.button("Refresh prices"):
-    st.cache_data.clear()
+@st.cache_data(ttl=86400)
+def load_sector(symbol: str) -> str:
+    """A company's sector (e.g. Technology), remembered for a day."""
+    try:
+        return yf.Ticker(symbol).info.get("sector") or "Other"
+    except Exception:
+        return "Other"
+
 
 @st.cache_data(ttl=3600)
 def find_stocks(query: str) -> list[dict]:
@@ -547,190 +523,339 @@ def live_quote(symbol: str) -> dict:
     return get_price(symbol)
 
 
-if "flash" in st.session_state:
-    st.success(st.session_state.pop("flash"))
+def kpi_card(label: str, value: str, note: str = "", value_colour: str = "#E6EBF2",
+             note_colour: str = MUTED) -> str:
+    """One number card: small grey label, big number, a short line under it."""
+    return (
+        f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:14px;'
+        f'padding:18px 20px;height:100%;box-sizing:border-box;">'
+        f'<div style="font-size:12px;color:{MUTED};">{label}</div>'
+        f'<div style="font-size:28px;font-weight:600;margin-top:8px;color:{value_colour};'
+        f'font-variant-numeric:tabular-nums;white-space:nowrap;">{value}</div>'
+        f'<div style="font-size:12px;color:{note_colour};margin-top:6px;">{note}</div></div>'
+    )
 
-with st.expander("Buy / Sell or delete a trade"):
-    add_tab, delete_tab = st.tabs(["Buy / Sell", "Delete a trade"])
 
-    with add_tab:
-        query = st.text_input("Search for a stock", placeholder="e.g. Infosys, Reliance, Apple")
+def colour_for(number: float) -> str:
+    return UP if number > 0 else DOWN if number < 0 else MUTED
 
-        if query.strip():
-            matches = find_stocks(query)
-            if not matches:
-                st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
+
+def show_trade_box(user_email: str) -> None:
+    """Buy, sell or delete trades. (Moves to its own page in Step 3.)"""
+    with st.expander("Buy / Sell or delete a trade"):
+        add_tab, delete_tab = st.tabs(["Buy / Sell", "Delete a trade"])
+
+        with add_tab:
+            query = st.text_input("Search for a stock", placeholder="e.g. Infosys, Reliance, Apple")
+
+            if query.strip():
+                matches = find_stocks(query)
+                if not matches:
+                    st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
+                else:
+                    options = {m["symbol"]: f"{m['name']} · {m['symbol']} · {m['exchange']}" for m in matches}
+                    chosen = st.selectbox("Choose the stock", options=list(options), format_func=options.get)
+
+                    quote = live_quote(chosen)
+                    sign = "₹" if is_indian(chosen) else "$"
+                    st.metric("Live price", money(quote["price"], sign))
+                    st.caption(f"As of {quote['as_of']}")
+
+                    with st.form("place_order", clear_on_submit=True):
+                        c1, c2 = st.columns(2)
+                        side = c1.selectbox("Buy / Sell", ["BUY", "SELL"])
+                        quantity = c2.number_input("Quantity", min_value=1, step=1)
+                        placed = st.form_submit_button("Place order", type="primary")
+
+                    if placed:
+                        try:
+                            trade_id = record_trade(
+                                Trade(chosen, side, float(quantity), quote["price"], date.today()),
+                                user_email,
+                            )
+                        except ValueError as error:
+                            st.error(str(error))
+                        else:
+                            st.session_state["flash"] = (
+                                f"Order placed: {side} {quantity} {chosen} "
+                                f"@ {money(quote['price'], sign)} (trade #{trade_id})"
+                            )
+                            st.cache_data.clear()
+                            st.rerun()
+
+        with delete_tab:
+            trades = list_trades(user_email)
+            if not trades:
+                st.info("No trades to delete yet.")
             else:
-                options = {m["symbol"]: f"{m['name']} · {m['symbol']} · {m['exchange']}" for m in matches}
-                chosen = st.selectbox("Choose the stock", options=list(options), format_func=options.get)
+                labels = {
+                    t["id"]: f"#{t['id']} · {t['side']} {t['quantity']:g} {t['symbol']} "
+                             f"@ {t['price']:,.2f} on {t['trade_date']}"
+                    for t in trades
+                }
+                with st.form("delete_trade"):
+                    chosen_id = st.selectbox("Choose a trade", options=list(labels), format_func=labels.get)
+                    deleted = st.form_submit_button("Delete trade")
 
-                quote = live_quote(chosen)
-                sign = "₹" if is_indian(chosen) else "$"
-                st.metric("Live price", f"{sign}{quote['price']:,.2f}")
-                st.caption(f"As of {quote['as_of']}")
-
-                with st.form("place_order", clear_on_submit=True):
-                    c1, c2 = st.columns(2)
-                    side = c1.selectbox("Buy / Sell", ["BUY", "SELL"])
-                    quantity = c2.number_input("Quantity", min_value=1, step=1)
-                    placed = st.form_submit_button("Place order", type="primary")
-
-                if placed:
+                if deleted:
                     try:
-                        trade_id = record_trade(
-                            Trade(chosen, side, float(quantity), quote["price"], date.today()),
-                            user_email,
-                        )    
-                        
-                    except ValueError as error:
+                        remove_trade(chosen_id, user_email)
+                    except (ValueError, TradeNotFoundError) as error:
                         st.error(str(error))
                     else:
-                        st.session_state["flash"] = (
-                            f"Order placed: {side} {quantity} {chosen} "
-                            f"@ {sign}{quote['price']:,.2f} (trade #{trade_id})"
-                        )
+                        st.session_state["flash"] = f"Trade #{chosen_id} deleted."
                         st.cache_data.clear()
                         st.rerun()
 
-    with delete_tab:
-        trades = list_trades(user_email)
-        if not trades:
-            st.info("No trades to delete yet.")
-        else:
-            labels = {
-                t["id"]: f"#{t['id']} · {t['side']} {t['quantity']:g} {t['symbol']} "
-                         f"@ {t['price']:,.2f} on {t['trade_date']}"
-                for t in trades
-            }
-            with st.form("delete_trade"):
-                chosen_id = st.selectbox("Choose a trade", options=list(labels), format_func=labels.get)
-                deleted = st.form_submit_button("Delete trade")
 
-            if deleted:
-                try:
-                    remove_trade(chosen_id, user_email)
-                except (ValueError, TradeNotFoundError) as error:
-                    st.error(str(error))
-                else:
-                    st.session_state["flash"] = f"Trade #{chosen_id} deleted."
-                    st.cache_data.clear()
-                    st.rerun()
-
-df = load_portfolio(user_email)
-if df.empty:
-    st.info("Your portfolio is empty. Open 'Buy / Sell or delete a trade' above to place your first order.")
-    st.stop()
-
-usd_inr = load_usd_inr()
-india = df[df["market"] == "India"]
-us = df[df["market"] == "US"]
-
-show_totals(
-    india["invested"].sum() + us["invested"].sum() * usd_inr,
-    india["market_value"].sum() + us["market_value"].sum() * usd_inr,
-    india["unrealized_pnl"].sum() + us["unrealized_pnl"].sum() * usd_inr,
-    "₹",
-    "overall",
-)
-st.caption(f"US holdings converted at 1 USD = ₹{usd_inr:.2f} · Prices refresh every 5 minutes")
-
-CHART_COLOURS = ["#3B82F6", "#1E3A8A", "#60A5FA", "#93C5FD", "#2563EB", "#C9D2E0", "#64748B"]
-
-
-@st.cache_data(ttl=86400)
-def load_sector(symbol: str) -> str:
-    """A company's sector (e.g. Technology), remembered for a day."""
-    try:
-        return yf.Ticker(symbol).info.get("sector") or "Other"
-    except Exception:
-        return "Other"
-
-
-def donut(data: pd.DataFrame, names: str, title: str) -> None:
-    """A donut chart of portfolio value (in rupees), grouped by one column."""
-    fig = px.pie(
-        data, names=names, values="value_inr", hole=0.6,
-        title=title, color_discrete_sequence=CHART_COLOURS,
-    )
-    fig.update_traces(
-        textinfo="percent",
-        hovertemplate="%{label}: ₹%{value:,.0f}<extra></extra>",
-    )
+def performance_chart(growth: pd.DataFrame, index_name: str) -> go.Figure:
+    """Your portfolio (solid blue) against the index (dashed grey), in % growth."""
+    fig = go.Figure()
+    fig.add_trace(go.Scatter(
+        x=growth.index, y=growth["Your portfolio"], name="Your portfolio",
+        line=dict(color=SIGNAL_BLUE, width=2.5),
+    ))
+    fig.add_trace(go.Scatter(
+        x=growth.index, y=growth[index_name], name=index_name,
+        line=dict(color=MUTED, width=1.6, dash="dash"),
+    ))
     fig.update_layout(
+        height=300,
         paper_bgcolor="rgba(0,0,0,0)",
-        font_color="#E6EBF2",
-        legend=dict(orientation="h", y=-0.1),
-        margin=dict(t=50, b=10, l=10, r=10),
+        plot_bgcolor="rgba(0,0,0,0)",
+        font_color="#A3AEC2",
+        showlegend=False,
+        margin=dict(t=10, b=10, l=0, r=0),
+        xaxis=dict(gridcolor="#121A2A", showline=False),
+        yaxis=dict(gridcolor="#121A2A", ticksuffix="%", side="right", zeroline=True,
+                   zerolinecolor="#22304A"),
+        hovermode="x unified",
     )
-    st.plotly_chart(fig)
+    return fig
 
 
-st.markdown("##### Where your money is")
-allocation_df = df.copy()
-allocation_df["value_inr"] = allocation_df["market_value"] * allocation_df["market"].map(
-    {"India": 1.0, "US": usd_inr}
-)
-allocation_df["sector"] = allocation_df["symbol"].apply(load_sector)
-
-stock_col, sector_col, market_col = st.columns(3)
-with stock_col:
-    donut(allocation_df, "symbol", "By stock")
-with sector_col:
-    donut(allocation_df, "sector", "By sector")
-with market_col:
-    donut(allocation_df, "market", "India vs US")
-
-DEEP_BLUE = "#3B82F6"
-
-COLUMN_NAMES = {
-    "symbol": "Stock",
-    "quantity": "Qty",
-    "avg_cost": "Avg cost",
-    "price": "Price",
-    "as_of": "As of",
-    "invested": "Invested",
-    "market_value": "Value",
-    "unrealized_pnl": "Unrealised P&L",
-    "unrealized_pct": "Unrealised %",
-    
-}
-
-
-def show_market(df_market: pd.DataFrame, sign: str) -> None:
-    """One market's summary cards, holdings table and allocation chart."""
-    if df_market.empty:
-        st.info("No holdings in this market yet.")
-        return
-
-    show_totals(
-        df_market["invested"].sum(),
-        df_market["market_value"].sum(),
-        df_market["unrealized_pnl"].sum(),
-        sign,
-        "india" if sign == "₹" else "us",
+def sector_card(view: pd.DataFrame) -> str:
+    """'Where your money is': one stacked bar plus a list of sectors and their share."""
+    by_sector = view.groupby("sector")["market_value"].sum().sort_values(ascending=False)
+    shares = by_sector / by_sector.sum() * 100
+    bar, rows = "", ""
+    for i, (sector, share) in enumerate(shares.items()):
+        colour = SECTOR_COLOURS[i % len(SECTOR_COLOURS)]
+        bar += f'<span style="width:{share:.1f}%;background:{colour};"></span>'
+        rows += (
+            f'<div style="display:flex;justify-content:space-between;font-size:13px;">'
+            f'<span style="display:flex;align-items:center;gap:8px;">'
+            f'<span style="width:8px;height:8px;border-radius:2px;background:{colour};"></span>{sector}</span>'
+            f'<span style="color:#A3AEC2;font-variant-numeric:tabular-nums;">{share:.0f}%</span></div>'
+        )
+    return (
+        f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:14px;padding:20px 22px;">'
+        f'<div style="font-size:15px;font-weight:600;">Where your money is</div>'
+        f'<div style="display:flex;height:10px;border-radius:5px;overflow:hidden;gap:2px;margin-top:18px;">{bar}</div>'
+        f'<div style="display:flex;flex-direction:column;gap:10px;margin-top:18px;">{rows}</div></div>'
     )
 
-    st.markdown("**Holdings**")
-    table = df_market[list(COLUMN_NAMES)].rename(columns=COLUMN_NAMES)
+
+def movers_card(view: pd.DataFrame) -> str:
+    """Each holding's change since the previous close, best first."""
+    rows = ""
+    movers = view.dropna(subset=["day_pct"]).sort_values("day_pct", ascending=False)
+    for _, row in movers.head(6).iterrows():
+        rows += (
+            f'<div style="display:flex;justify-content:space-between;padding:11px 0;'
+            f'border-bottom:1px solid #141D2E;font-size:13px;">'
+            f'<span>{row["short"]}</span><span style="color:{colour_for(row["day_pct"])};font-weight:600;'
+            f'font-variant-numeric:tabular-nums;">{pct(row["day_pct"], 1)}</span></div>'
+        )
+    if not rows:
+        rows = f'<div style="color:{MUTED};font-size:13px;padding-top:12px;">No price changes yet today.</div>'
+    return (
+        f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:14px;padding:20px 22px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+        f'<span style="font-size:15px;font-weight:600;">Your movers today</span>'
+        f'<span style="font-size:11px;color:#6B7891;">vs previous close</span></div>'
+        f'<div style="margin-top:6px;">{rows}</div></div>'
+    )
+
+
+def brief_card(view: pd.DataFrame, market: str, sign: str, day_pnl: float,
+               growth: pd.DataFrame | None) -> str:
+    """A short plain-English summary built from the numbers (the full Daily Brief comes in Step 6)."""
+    word = "Indian" if market == "India" else "US"
+    if day_pnl > 0:
+        first = f"Your {word} stocks are up <b style='color:{UP}'>{money(day_pnl, sign, 0)}</b> today"
+    elif day_pnl < 0:
+        first = f"Your {word} stocks are down <b style='color:{DOWN}'>{money(abs(day_pnl), sign, 0)}</b> today"
+    else:
+        first = f"Your {word} stocks are flat today"
+
+    movers = view.dropna(subset=["day_pnl"])
+    if day_pnl != 0 and not movers.empty:
+        drivers = movers.sort_values("day_pnl", ascending=day_pnl < 0).head(2)["short"].tolist()
+        first += ", mostly from " + " and ".join(drivers)
+    first += "."
+
+    biggest = view.sort_values("weight", ascending=False).iloc[0]
+    second = (
+        f" {biggest['short']} is your biggest position at {biggest['weight']:.0f}% of this portfolio"
+        + (", so it moves your whole day." if biggest["weight"] >= 30 else ".")
+    )
+
+    third = ""
+    if growth is not None:
+        index_name = BENCHMARKS[market][1]
+        gap = growth["Your portfolio"].iloc[-1] - growth[index_name].iloc[-1]
+        side = "ahead of" if gap >= 0 else "behind"
+        third = (f"Since your first trade you're {side} the {index_name} by "
+                 f"{abs(gap):.1f} percentage points.")
+
+    return (
+        f'<div style="background:#0B1A36;border:1px solid #1E3A8A;border-radius:14px;padding:20px 24px;">'
+        f'<div style="display:flex;justify-content:space-between;align-items:center;">'
+        f'<span style="font-size:15px;font-weight:600;">Daily brief</span>'
+        f'<span style="font-size:11px;color:#93B4F5;">{datetime.now(IST):%I:%M %p}</span></div>'
+        f'<p style="margin:12px 0 0;font-size:16px;line-height:1.55;">{first}{second}</p>'
+        f'<p style="margin:10px 0 0;font-size:14px;line-height:1.55;color:#A3AEC2;">{third}</p></div>'
+    )
+
+
+def show_holdings(view: pd.DataFrame, sign: str) -> None:
+    """Clickable holdings list with a weight bar for each stock."""
+    table = pd.DataFrame({
+        "Stock": view["short"],
+        "Price": view["price"],
+        "Weight": view["weight"],
+        "P&L": view["unrealized_pct"],
+    })
+    styled = (
+        table.style
+        .format({"Price": lambda v: money(v, sign), "P&L": lambda v: pct(v, 1)})
+        .map(lambda v: f"color: {colour_for(v)}; font-weight: 600", subset=["P&L"])
+    )
     event = st.dataframe(
-        table,
+        styled,
         hide_index=True,
         on_select="rerun",
         selection_mode="single-row",
         key=f"holdings_{sign}",
+        column_config={
+            "Stock": st.column_config.TextColumn(width="small"),
+            "Price": st.column_config.TextColumn(width="small"),
+            "Weight": st.column_config.ProgressColumn(
+                format="%.0f%%", min_value=0, max_value=100, width="small"),
+            "P&L": st.column_config.TextColumn(width="small"),
+        },
+        width="stretch",
     )
     if event.selection.rows:
-        st.query_params["stock"] = df_market.iloc[event.selection.rows[0]]["symbol"]
+        st.query_params["stock"] = view.iloc[event.selection.rows[0]]["symbol"]
         st.rerun()
     st.caption("Click a holding to open its chart.")
 
-    st.markdown(f"**Allocation ({sign})**")
-    st.bar_chart(df_market.set_index("symbol")["market_value"], color=DEEP_BLUE)
 
+# ---------------------------------------------------------------- the dashboard page
 
-st.markdown("")
-tab_india, tab_us = st.tabs(["STOCKS (₹)", "US STOCKS ($)"])
-with tab_india:
-    show_market(india, "₹")
-with tab_us:
-    show_market(us, "$")
+greeting_col, switch_col = st.columns([4, 1], vertical_alignment="bottom")
+with greeting_col:
+    show_greeting()
+
+if "flash" in st.session_state:
+    st.success(st.session_state.pop("flash"))
+
+df = load_portfolio(user_email)
+if df.empty:
+    st.html(kpi_card("Your portfolio", money(0, "₹", 0), "Add your first trade below to get started."))
+    show_trade_box(user_email)
+    st.stop()
+
+markets = [m for m in ("India", "US") if (df["market"] == m).any()]
+market = switch_col.segmented_control(
+    "Market",
+    options=markets,
+    format_func={"India": "India ₹", "US": "US $"}.get,
+    default=markets[0],
+    label_visibility="collapsed",
+    key="market_switch",
+    width="stretch",
+) or markets[0]
+sign = "₹" if market == "India" else "$"
+
+view = df[df["market"] == market].copy()
+view["short"] = view["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True)
+view["weight"] = view["market_value"] / view["market_value"].sum() * 100
+view["prev_close"] = view["symbol"].apply(load_previous_close)
+view["day_pnl"] = (view["price"] - view["prev_close"]) * view["quantity"]
+view["day_pct"] = (view["price"] / view["prev_close"] - 1) * 100
+view["sector"] = view["symbol"].apply(load_sector)
+view = view.sort_values("weight", ascending=False).reset_index(drop=True)
+
+invested = view["invested"].sum()
+value_now = view["market_value"].sum()
+unrealised = view["unrealized_pnl"].sum()
+day_pnl = view["day_pnl"].sum(skipna=True)
+yesterday_value = value_now - day_pnl
+growth, _ = load_comparison(user_email, market)
+index_name = BENCHMARKS[market][1]
+
+# Row 1: the key numbers
+c1, c2, c3, c4 = st.columns(4)
+c1.html(kpi_card("Portfolio value", money(value_now, sign, 0), f"Invested {money(invested, sign, 0)}"))
+c2.html(kpi_card(
+    "Today's P&L", money(day_pnl, sign, 0, plus=True),
+    f"{pct(day_pnl / yesterday_value * 100 if yesterday_value else 0)} today",
+    colour_for(day_pnl), colour_for(day_pnl),
+))
+c3.html(kpi_card(
+    "Unrealised P&L", money(unrealised, sign, 0, plus=True),
+    f"{pct(unrealised / invested * 100 if invested else 0)} overall",
+    colour_for(unrealised), colour_for(unrealised),
+))
+if growth is not None:
+    yours, theirs = growth["Your portfolio"].iloc[-1], growth[index_name].iloc[-1]
+    gap = yours - theirs
+    c4.html(kpi_card(
+        f"vs {index_name}", pct(gap, 1),
+        f"You {pct(yours, 1)} · {index_name} {pct(theirs, 1)}", colour_for(gap),
+    ))
+else:
+    c4.html(kpi_card(f"vs {index_name}", "—", "Needs about a week of history"))
+
+# Row 2: performance chart and holdings
+chart_col, holdings_col = st.columns([1.7, 1], gap="small")
+with chart_col.container(key="card_performance"):
+    st.markdown("**Performance vs benchmark**")
+    if growth is None:
+        st.caption("The comparison appears once your investments have about a week of trading days.")
+    else:
+        st.html(
+            f'<div style="display:flex;gap:18px;font-size:12px;color:#A3AEC2;">'
+            f'<span><span style="color:{SIGNAL_BLUE}">━</span> Your portfolio '
+            f'<b style="color:{colour_for(yours)}">{pct(yours, 1)}</b></span>'
+            f'<span><span style="color:{MUTED}">╌</span> {index_name} '
+            f'<b style="color:{colour_for(theirs)}">{pct(theirs, 1)}</b></span></div>'
+        )
+        st.plotly_chart(performance_chart(growth, index_name), key="performance_chart")
+with holdings_col.container(key="card_holdings"):
+    st.markdown("**Holdings**")
+    show_holdings(view, sign)
+
+# Row 3: sectors, movers, brief
+s_col, m_col, b_col = st.columns([1, 1, 1.6], gap="small")
+s_col.html(sector_card(view))
+m_col.html(movers_card(view))
+b_col.html(brief_card(view, market, sign, day_pnl, growth))
+
+# Footer: the whole portfolio in rupees, actions
+usd_inr = load_usd_inr()
+total_inr = (
+    df.loc[df["market"] == "India", "market_value"].sum()
+    + df.loc[df["market"] == "US", "market_value"].sum() * usd_inr
+)
+st.caption(
+    f"Everything together: {money(total_inr, '₹', 0)} across India and US "
+    f"(1 USD = ₹{usd_inr:.2f}). Prices refresh every 5 minutes."
+)
+show_trade_box(user_email)
+if st.button("Refresh prices"):
+    st.cache_data.clear()
+    st.rerun()
