@@ -42,6 +42,8 @@ header[data-testid="stHeader"] { background: transparent; }
 /* Buy button green, Sell button red */
 .st-key-submit_BUY button { background: #16A34A !important; border-color: #16A34A !important; color: #FFFFFF !important; }
 .st-key-submit_SELL button { background: #DC2626 !important; border-color: #DC2626 !important; color: #FFFFFF !important; }
+.st-key-stock_buy button { background: #16A34A !important; border-color: #16A34A !important; color: #FFFFFF !important; }
+.st-key-stock_sell button { border-color: #DC2626 !important; color: #FCA5A5 !important; }
 </style>
 """
 
