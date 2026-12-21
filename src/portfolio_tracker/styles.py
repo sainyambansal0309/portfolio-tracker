@@ -18,7 +18,10 @@ h1, h2, h3, h4, h5, h6 {
 
 /* Page width and the empty bar Streamlit puts on top */
 .block-container { max-width: 1360px; padding-top: 1.5rem; }
-header[data-testid="stHeader"] { background: transparent; }
+/* Streamlit's see-through top strip covers our page bar: let clicks pass through it,
+   except on its own buttons (Deploy and the menu) */
+header[data-testid="stHeader"], header[data-testid="stHeader"] * { background: transparent; pointer-events: none; }
+header[data-testid="stHeader"] button, header[data-testid="stHeader"] a { pointer-events: auto; }
 
 /* Numbers: small grey label, big number, digits that line up */
 [data-testid="stMetricLabel"] p { font-size: 0.78rem; color: #8A96AD; }

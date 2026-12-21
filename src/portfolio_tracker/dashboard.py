@@ -20,6 +20,7 @@ import portfolio_tracker.analytics as analytics
 from portfolio_tracker.styles import inject_styles
 from portfolio_tracker.formatting import group_indian, money, pct
 from portfolio_tracker.fundamentals import key_stats, quarterly_results
+from portfolio_tracker.health import health_checks, score_label, total_score
 from portfolio_tracker.news import company_news
 
 st.set_page_config(page_title="Jarvis", page_icon="📈", layout="wide")
@@ -311,8 +312,14 @@ def go_to(page: str) -> None:
     st.query_params.clear()
     if page != "portfolio":
         st.query_params["page"] = page
-    for key in ("holdings_₹", "holdings_$"):
-        st.session_state.pop(key, None)
+        # Forget old clicks on the page bar and the holdings table, so the new page starts clean.
+    for key in [k for k in st.session_state if k.startswith("nav_") or k in ("holdings_₹", "holdings_$")]:
+        del st.session_state[key]
+
+
+def nav_clicked(key: str, current: str) -> None:
+    """Runs when a page pill is clicked: open that page (clicking the open page keeps it)."""
+    go_to(st.session_state.get(key) or current)
 
 
 def show_header(current: str) -> None:
@@ -322,17 +329,16 @@ def show_header(current: str) -> None:
 
     labels = dict(NAV_ITEMS)
     with nav_col:
-        choice = st.segmented_control(
+                st.segmented_control(
             "Pages",
             options=list(labels),
             format_func=labels.get,
             default=current if current in labels else None,
             label_visibility="collapsed",
             key=f"nav_{current}",
+            on_change=nav_clicked,
+            args=(f"nav_{current}", current),
         )
-    if choice and choice != current:
-        go_to(choice)
-        st.rerun()
 
     with account_col:
         if is_demo and not st.user.is_logged_in:
@@ -477,9 +483,6 @@ if current_page == "market":
     show_comparison_page(user_email)
     st.stop()
 
-if current_page in ("brief", "health"):
-    st.info("Coming soon. This page arrives in Week 3.")
-    st.stop()
 
 UP = "#4ADE80"
 DOWN = "#F87171"
@@ -756,8 +759,8 @@ def movers_card(view: pd.DataFrame) -> str:
 
 
 def brief_card(view: pd.DataFrame, market: str, sign: str, day_pnl: float,
-               growth: pd.DataFrame | None) -> str:
-    """A short plain-English summary built from the numbers (the full Daily Brief comes in Step 6)."""
+               growth: pd.DataFrame | None, title: str = "Daily brief") -> str:
+    """A short plain-English summary of one market's day, built from the numbers."""
     word = "Indian" if market == "India" else "US"
     if day_pnl > 0:
         first = f"Your {word} stocks are up <b style='color:{UP}'>{money(day_pnl, sign, 0)}</b> today"
@@ -789,7 +792,7 @@ def brief_card(view: pd.DataFrame, market: str, sign: str, day_pnl: float,
     return (
         f'<div style="background:#0B1A36;border:1px solid #1E3A8A;border-radius:14px;padding:20px 24px;">'
         f'<div style="display:flex;justify-content:space-between;align-items:center;">'
-        f'<span style="font-size:15px;font-weight:600;">Daily brief</span>'
+        f'<span style="font-size:15px;font-weight:600;">{title}</span>'
         f'<span style="font-size:11px;color:#93B4F5;">{datetime.now(IST):%I:%M %p}</span></div>'
         f'<p style="margin:12px 0 0;font-size:16px;line-height:1.55;">{first}{second}</p>'
         f'<p style="margin:10px 0 0;font-size:14px;line-height:1.55;color:#A3AEC2;">{third}</p></div>'
@@ -828,6 +831,18 @@ def show_holdings(view: pd.DataFrame, sign: str) -> None:
         st.query_params["stock"] = view.iloc[event.selection.rows[0]]["symbol"]
         st.rerun()
     st.caption("Click a holding to open its chart.")
+
+
+def market_view(df: pd.DataFrame, market: str) -> pd.DataFrame:
+    """One market's holdings with short names, weights, sectors and today's change, biggest first."""
+    view = df[df["market"] == market].copy()
+    view["short"] = view["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True)
+    view["weight"] = view["market_value"] / view["market_value"].sum() * 100
+    view["prev_close"] = view["symbol"].apply(load_previous_close)
+    view["sector"] = view["symbol"].apply(load_sector)
+    view["day_pnl"] = (view["price"] - view["prev_close"]) * view["quantity"]
+    view["day_pct"] = (view["price"] / view["prev_close"] - 1) * 100
+    return view.sort_values("weight", ascending=False).reset_index(drop=True)
 
 
 # ---------------------------------------------------------------- the stock page
@@ -1149,6 +1164,228 @@ if selected_stock:
     st.stop()
 
 
+# ---------------------------------------------------------------- Daily Brief and Health Score
+
+INDICES = {
+    "NIFTY 50": "^NSEI",
+    "SENSEX": "^BSESN",
+    "BANK NIFTY": "^NSEBANK",
+    "S&P 500": "^GSPC",
+    "NASDAQ": "^IXIC",
+}
+
+
+@st.cache_data(ttl=300, show_spinner=False)
+def load_index(symbol: str) -> tuple[float, float]:
+    """Latest index level and % change vs the previous close."""
+    daily = yf.Ticker(symbol).history(period="5d")["Close"].dropna()
+    last, previous = float(daily.iloc[-1]), float(daily.iloc[-2])
+    return last, (last - previous) / previous * 100
+
+
+@st.cache_data(ttl=43200, show_spinner=False)
+def load_next_results(symbol: str) -> date | None:
+    """The company's next results date, if Yahoo knows it (checked twice a day)."""
+    try:
+        calendar = yf.Ticker(symbol).calendar
+        dates = calendar.get("Earnings Date") if isinstance(calendar, dict) else None
+        if dates:
+            first = dates[0]
+            return first if isinstance(first, date) else pd.Timestamp(first).date()
+    except Exception:
+        pass
+    return None
+
+
+def section_title(text: str) -> None:
+    st.html(f'<div style="font-size:15px;font-weight:600;margin:18px 0 2px;">{text}</div>')
+
+
+def show_brief_page(user_email: str) -> None:
+    """Markets today, your day in each market, results coming up, and fresh news on your stocks."""
+    now = datetime.now(IST)
+    st.html(
+        f'<div style="display:flex;gap:18px;align-items:center;color:{MUTED};font-size:13px;margin-top:8px;">'
+        f'<span>{now:%A}, {now.day} {now:%B} · {now:%I:%M %p}</span>'
+        f'{market_status("India")}{market_status("US")}</div>'
+    )
+    st.markdown("## Daily brief")
+
+    section_title("Markets today")
+    for column, (name, symbol) in zip(st.columns(len(INDICES)), INDICES.items()):
+        try:
+            level, change = load_index(symbol)
+            column.html(kpi_card(name, f"{level:,.2f}", pct(change), note_colour=colour_for(change)))
+        except Exception:
+            column.html(kpi_card(name, "—", "Not available"))
+
+    with st.spinner("Getting live prices…"):
+        df = load_portfolio(user_email)
+    if df.empty:
+        st.info("Buy your first stock to get a brief on your own portfolio.")
+        return
+
+    section_title("Your day")
+    markets = [m for m in ("India", "US") if (df["market"] == m).any()]
+    for column, market in zip(st.columns(len(markets)), markets):
+        view = market_view(df, market)
+        growth, _ = load_comparison(user_email, market)
+        sign = "₹" if market == "India" else "$"
+        column.html(brief_card(view, market, sign, view["day_pnl"].sum(skipna=True), growth,
+                               title=f"{market} {sign}"))
+
+    section_title("Results coming up")
+    with st.spinner("Checking results dates…"):
+        upcoming = []
+        for symbol in df["symbol"]:
+            when = load_next_results(symbol)
+            if when is not None and 0 <= (when - now.date()).days <= 45:
+                upcoming.append((when, symbol))
+    if upcoming:
+        rows = "".join(
+            f'<div style="display:flex;justify-content:space-between;padding:11px 0;border-bottom:1px solid #141D2E;'
+            f'font-size:14px;"><span style="font-weight:600;">{symbol.removesuffix(".NS").removesuffix(".BO")}</span>'
+            f'<span style="color:#A3AEC2;">{when:%a}, {when.day} {when:%b %Y} · '
+            f'{"today" if when == now.date() else f"in {(when - now.date()).days} days"}</span></div>'
+            for when, symbol in sorted(upcoming)
+        )
+        st.html(f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:14px;'
+                f'padding:8px 22px 12px;">{rows}</div>')
+    else:
+        st.caption("None of your companies has announced results in the next 45 days.")
+
+    section_title("News on your stocks · last 3 days")
+    usd_inr = load_usd_inr()
+    biggest = (df.assign(value_inr=df["market_value"] * df["market"].map({"India": 1.0, "US": usd_inr}))
+               .sort_values("value_inr", ascending=False)["symbol"].head(6))
+    rows = ""
+    with st.spinner("Reading today's news on your stocks…"):
+        for symbol in biggest:
+            info = load_info(symbol)
+            company = info.get("longName") or info.get("shortName") or symbol
+            items = load_news(symbol, company) or []
+            fresh = [i for i in items if i["published"] >= datetime.now(timezone.utc) - timedelta(days=3)]
+            for item in sorted(fresh, key=lambda i: i["published"], reverse=True)[:2]:
+                source = escape(item["source"])
+                rows += (
+                    f'<article style="display:flex;gap:18px;align-items:flex-start;padding:14px 0;'
+                    f'border-bottom:1px solid #141D2E;">'
+                    f'<div style="width:90px;flex-shrink:0;font-size:12px;font-weight:600;">'
+                    f'{escape(symbol.removesuffix(".NS").removesuffix(".BO"))}</div>'
+                    f'<div style="flex:1;min-width:0;"><div style="font-size:12px;color:#93B4F5;">{source}'
+                    f'<span style="color:{MUTED};"> · {item["published"].astimezone(IST):%d %b, %I:%M %p}</span></div>'
+                    f'<div style="font-size:15px;line-height:1.45;margin-top:4px;">{escape(item["title"])}</div></div>'
+                    f'<a href="{safe_link(item["url"])}" target="_blank" rel="noopener noreferrer" '
+                    f'style="flex-shrink:0;font-size:12px;text-decoration:none;color:#93B4F5;">Read ↗</a></article>'
+                )
+    if rows:
+        st.html(f"<div>{rows}</div>")
+    else:
+        st.caption("No fresh news on your biggest stocks in the last 3 days.")
+    st.caption("Index levels and prices may be delayed. For tracking only, not investment advice.")
+
+
+def score_ring(score: int, colour: str) -> str:
+    """A ring that fills up to the score (as an <img>, because st.html removes <svg>)."""
+    circumference = 2 * 3.1416 * 52
+    filled = circumference * score / 100
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 120">'
+        f'<circle cx="60" cy="60" r="52" fill="none" stroke="{BORDER}" stroke-width="10"/>'
+        f'<circle cx="60" cy="60" r="52" fill="none" stroke="{colour}" stroke-width="10" stroke-linecap="round" '
+        f'stroke-dasharray="{filled:.1f} {circumference:.1f}" transform="rotate(-90 60 60)"/></svg>'
+    )
+    encoded = base64.b64encode(svg.encode()).decode()
+    return f'<img src="data:image/svg+xml;base64,{encoded}" alt="" style="width:150px;height:150px;">'
+
+
+def show_health_page(user_email: str) -> None:
+    """A score out of 100 from 6 clear checks, each with what we found and how to improve."""
+    st.markdown("## Health score")
+    with st.spinner("Checking your portfolio…"):
+        df = load_portfolio(user_email)
+        if df.empty:
+            st.info("Buy your first stock to get a health score.")
+            return
+        usd_inr = load_usd_inr()
+        df = df.assign(
+            value_inr=df["market_value"] * df["market"].map({"India": 1.0, "US": usd_inr}),
+            short=df["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True),
+            sector=df["symbol"].apply(load_sector),
+        )
+        total = df["value_inr"].sum()
+        share = lambda column: (df.groupby(column)["value_inr"].sum() / total * 100).to_dict()
+
+        gaps, gap_weights = [], []
+        for market, market_value in df.groupby("market")["value_inr"].sum().items():
+            growth, _ = load_comparison(user_email, market)
+            if growth is not None:
+                index_name = BENCHMARKS[market][1]
+                gaps.append(growth["Your portfolio"].iloc[-1] - growth[index_name].iloc[-1])
+                gap_weights.append(market_value)
+        gap = sum(g * w for g, w in zip(gaps, gap_weights)) / sum(gap_weights) if gaps else None
+
+        checks = health_checks(
+            stock_weights=share("short"),
+            sector_weights=share("sector"),
+            market_weights=share("market"),
+            gap_vs_index=gap,
+            weight_in_big_losers=df.loc[df["unrealized_pct"] <= -20, "value_inr"].sum() / total * 100,
+        )
+    score = total_score(checks)
+    label = score_label(score)
+    colour = {"Strong": UP, "Fair": SIGNAL_BLUE, "Needs work": "#F59E0B", "Risky": DOWN}[label]
+
+    best_gain = max(checks, key=lambda c: c.max_points - c.points)
+    strongest = max(checks, key=lambda c: c.points / c.max_points)
+    ring_col, text_col = st.columns([1, 2.4], vertical_alignment="center")
+    with ring_col.container(key="card_score"):
+        st.html(
+            f'<div style="position:relative;width:150px;height:150px;margin:0 auto;">{score_ring(score, colour)}'
+            f'<div style="position:absolute;inset:0;display:flex;flex-direction:column;align-items:center;'
+            f'justify-content:center;"><div style="font-size:40px;font-weight:700;">{score}</div>'
+            f'<div style="font-size:12px;color:{MUTED};">out of 100</div></div></div>'
+            f'<div style="text-align:center;margin-top:10px;font-size:16px;font-weight:600;color:{colour};">{label}</div>'
+        )
+    with text_col:
+        st.html(
+            f'<p style="font-size:18px;line-height:1.55;margin:0;">Your strongest area is '
+            f'<b>{strongest.name}</b>. The most points you could gain are in '
+            f'<b>{best_gain.name}</b>: up to {best_gain.max_points - best_gain.points:.0f} more.</p>'
+            f'<p style="font-size:14px;line-height:1.55;color:#A3AEC2;margin:12px 0 0;">'
+            f'{escape(best_gain.tip)}</p>'
+        )
+
+    cards = ""
+    for c in checks:
+        fill = c.points / c.max_points * 100
+        bar_colour = UP if fill >= 80 else SIGNAL_BLUE if fill >= 50 else "#F59E0B" if fill >= 25 else DOWN
+        cards += (
+            f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:14px;padding:18px 20px;">'
+            f'<div style="display:flex;justify-content:space-between;align-items:baseline;">'
+            f'<span style="font-size:15px;font-weight:600;">{c.name}</span>'
+            f'<span style="font-size:13px;color:#A3AEC2;font-variant-numeric:tabular-nums;">'
+            f'{c.points:.0f} / {c.max_points}</span></div>'
+            f'<div style="height:6px;background:{BORDER};border-radius:3px;overflow:hidden;margin-top:12px;">'
+            f'<div style="height:6px;width:{fill:.0f}%;background:{bar_colour};"></div></div>'
+            f'<div style="font-size:14px;margin-top:12px;">{escape(c.finding)}</div>'
+            f'<div style="font-size:13px;color:{MUTED};margin-top:6px;line-height:1.5;">{escape(c.tip)}</div></div>'
+        )
+    st.html(f'<div style="display:grid;grid-template-columns:repeat(auto-fit,minmax(300px,1fr));'
+            f'gap:12px;margin-top:20px;">{cards}</div>')
+    st.caption("How it's scored: each check gives full points at a healthy level and zero at a risky one, "
+               "using your whole portfolio in rupees. It's a guide to spreading risk, not investment advice.")
+
+
+if current_page == "brief":
+    show_brief_page(user_email)
+    st.stop()
+
+if current_page == "health":
+    show_health_page(user_email)
+    st.stop()
+
+
 # ---------------------------------------------------------------- the trade page
 
 if current_page == "trade":
@@ -1184,15 +1421,8 @@ market = switch_col.segmented_control(
 ) or markets[0]
 sign = "₹" if market == "India" else "$"
 
-view = df[df["market"] == market].copy()
-view["short"] = view["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True)
-view["weight"] = view["market_value"] / view["market_value"].sum() * 100
 with st.spinner("Checking today's moves…"):
-    view["prev_close"] = view["symbol"].apply(load_previous_close)
-    view["sector"] = view["symbol"].apply(load_sector)
-view["day_pnl"] = (view["price"] - view["prev_close"]) * view["quantity"]
-view["day_pct"] = (view["price"] / view["prev_close"] - 1) * 100
-view = view.sort_values("weight", ascending=False).reset_index(drop=True)
+    view = market_view(df, market)
 
 invested = view["invested"].sum()
 value_now = view["market_value"].sum()
