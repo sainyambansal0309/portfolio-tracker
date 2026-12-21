@@ -63,6 +63,8 @@ NAVY = "#0B1F3A"
 CARD_NAVY = "#0E1524"
 BORDER = "#1C2638"
 MUTED = "#8A96AD"
+UP_GREEN = "#4ADE80"
+DOWN_RED = "#F87171"
 BRAND_BLUE = "#1E3A8A"
 SIGNAL_BLUE = "#3B82F6"
 SOFT_TEXT = "#C9D2E0"
@@ -109,53 +111,93 @@ def exit_demo() -> None:
     st.session_state["demo"] = False
 
 
+def preview_chart_img() -> str:
+    """A small sample line chart (as an <img>, because st.html removes <svg> tags)."""
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 500 150" preserveAspectRatio="none">'
+        '<polyline fill="none" stroke="#8A96AD" stroke-width="1.5" stroke-dasharray="5 5" '
+        'points="0,110 50,104 100,98 150,100 200,88 250,92 300,80 350,84 400,72 450,76 500,68"/>'
+        '<polyline fill="none" stroke="#3B82F6" stroke-width="2.4" '
+        'points="0,110 50,96 100,88 150,100 200,78 250,70 300,86 350,62 400,58 450,44 500,40"/></svg>'
+    )
+    encoded = base64.b64encode(svg.encode()).decode()
+    return f'<img src="data:image/svg+xml;base64,{encoded}" alt="" style="width:100%;height:150px;display:block;">'
+
+
+def landing_preview() -> str:
+    """The product preview card on the right of the landing page (sample numbers)."""
+    rows = [("RELIANCE", "NSE", "−3.9%", DOWN_RED), ("TCS", "NSE", "+10.0%", UP_GREEN), ("AAPL", "NASDAQ", "+15.9%", UP_GREEN)]
+    lines = "".join(
+        f'<div style="display:flex;justify-content:space-between;padding:11px 0;border-top:1px solid {BORDER};'
+        f'font-size:13px;"><span style="font-weight:600;">{name} <span style="color:#6B7891;font-weight:400;">'
+        f'{exchange}</span></span><span style="color:{colour};font-variant-numeric:tabular-nums;">{change}</span></div>'
+        for name, exchange, change, colour in rows
+    )
+    return (
+        f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:18px;padding:22px;'
+        f'box-shadow:0 30px 80px rgba(0,0,0,0.45);">'
+        f'<div style="display:flex;justify-content:space-between;align-items:baseline;">'
+        f'<div><div style="font-size:12px;color:{MUTED};">Portfolio value · sample</div>'
+        f'<div style="font-size:30px;font-weight:600;margin-top:4px;font-variant-numeric:tabular-nums;">₹62,900</div></div>'
+        f'<div style="font-size:13px;color:{UP_GREEN};font-weight:600;">+₹540 today</div></div>'
+        f'<div style="margin-top:16px;">{preview_chart_img()}</div>'
+        f'<div style="display:flex;gap:16px;font-size:11px;color:{MUTED};margin:8px 0 6px;">'
+        f'<span><span style="color:{SIGNAL_BLUE}">━</span> Your portfolio</span>'
+        f'<span>╌ NIFTY 50</span></div>{lines}</div>'
+    )
+
+
 def show_landing() -> None:
-    """The intro page visitors see before signing in."""
-    st.html(
-        f"""
-        <div style="background:linear-gradient(135deg, {CARD_NAVY} 0%, {BRAND_BLUE} 100%);
-                    padding:64px 56px; border-radius:16px; margin-bottom:28px;">
-            {logo_html(48)}
-            <div style="color:#FFFFFF; font-size:52px; font-weight:700; line-height:1.1; margin-top:28px;">
-                Your portfolio.<br>Intelligently tracked.
-            </div>
-            <div style="color:{SOFT_TEXT}; font-size:19px; margin-top:20px; max-width:640px;">
-                Indian and US stocks in one calm, clear view, with live prices and honest profit and loss.
-            </div>
-        </div>
-        """
-    )
+    """The page visitors see before signing in."""
+    logo_col, _, demo_col, login_col = st.columns([2, 4, 1.1, 1.1], vertical_alignment="center")
+    logo_col.html(logo_html(26))
+    demo_col.button("Try the demo", on_click=start_demo, key="top_demo", width="stretch")
+    login_col.button("Sign in", on_click=st.login, key="top_login", width="stretch")
 
-    google_col, demo_col, _ = st.columns([1.4, 1, 3])
-    google_col.button("Continue with Google", type="primary", on_click=st.login, key="landing_login")
-    demo_col.button("Try the demo", on_click=start_demo)
+    st.html('<div style="height:48px;"></div>')
+    text_col, preview_col = st.columns([1.05, 1], gap="large", vertical_alignment="center")
+    with text_col:
+        st.html(
+            f'<div style="font-size:13px;color:#93B4F5;font-weight:500;">Indian + US stocks, one place</div>'
+            f'<h1 style="margin:16px 0 0;font-family:\'Space Grotesk\',sans-serif;font-weight:600;font-size:clamp(36px,4.4vw,54px);'
+            f'line-height:1.05;letter-spacing:-0.02em;color:#E6EBF2;">'
+            f'I wanted to see all my stocks in one place. So I built Jarvis.</h1>'
+            f'<p style="margin:22px 0 0;font-size:17px;line-height:1.6;color:#A3AEC2;max-width:520px;">'
+            f'I invest in both Indian and US stocks, and no app showed them properly side by side. '
+            f'Jarvis tracks both with live prices, compares you honestly against the NIFTY 50 and the '
+            f'S&amp;P 500, and tells you what moved your money today.</p>'
+        )
+        google_col, demo_col2, _ = st.columns([1.3, 1.2, 0.6])
+        google_col.button("Continue with Google", on_click=st.login, key="landing_login", width="stretch")
+        demo_col2.button("Look around the demo", on_click=start_demo, key="landing_demo", width="stretch")
+        st.caption("Free. No broker login needed. You type in your own trades.")
+    preview_col.html(landing_preview())
 
-    st.markdown("")
+    st.html('<div style="height:56px;"></div>')
     features = [
-        ("Live prices", "Prices from NSE, BSE, NASDAQ and NYSE, updated through the trading day."),
-        ("Two markets, kept apart", "Indian and US holdings side by side, each in its own currency, plus one view in rupees."),
-        ("Private by default", "Sign in with Google. Your trades are visible only to you."),
+        ("Two markets, kept apart", "Rupees stay rupees and dollars stay dollars, with one combined total in ₹ at today's rate."),
+        ("An honest scorecard", "Would an index fund have done better? Jarvis shows you, day by day, even when the answer is yes."),
+        ("Every stock, explained", "Charts, six months of news with sources, and the company's quarterly results in one place."),
     ]
-    for column, (title, text) in zip(st.columns(3), features):
-        with column.container(border=True):
-            st.markdown(f"#### {title}")
-            st.write(text)
-
-    st.markdown("#### How it works")
-    steps = [
-        ("1", "Sign in", "One click with your Google account."),
-        ("2", "Place orders", "Search any stock by name and buy or sell at the live price."),
-        ("3", "Watch it live", "See your holdings, value and profit update with the market."),
-    ]
-    for column, (number, title, text) in zip(st.columns(3), steps):
-        column.markdown(f"**{number} · {title}**")
-        column.caption(text)
-
-    st.divider()
-    st.caption(
-        "Built by Sainyam Bansal · Prices may be delayed · "
-        "For tracking only, not investment advice · [Privacy policy](/?page=privacy)"
+    cells = "".join(
+        f'<div style="flex:1 1 260px;padding:28px {28 if i else 0}px 28px {28 if i else 0}px;'
+        f'{"border-left:1px solid " + BORDER + ";" if i else ""}">'
+        f'<div style="font-family:\'Space Grotesk\',sans-serif;font-size:18px;font-weight:600;color:#E6EBF2;">{title}</div>'
+        f'<p style="margin:8px 0 0;font-size:14px;line-height:1.6;color:#A3AEC2;">{text}</p></div>'
+        for i, (title, text) in enumerate(features)
     )
+    st.html(f'<div style="display:flex;flex-wrap:wrap;border-top:1px solid {BORDER};'
+            f'border-bottom:1px solid {BORDER};">{cells}</div>')
+
+    st.html(
+        f'<div style="display:flex;flex-wrap:wrap;justify-content:space-between;gap:12px;font-size:12px;'
+        f'color:#6B7891;margin-top:28px;"><span>Built by Sainyam Bansal, CSE at VIT. Prices from Finnhub and '
+        f'Yahoo Finance, may be delayed. For tracking only, not investment advice.</span>'
+        f'<span style="display:flex;gap:18px;"><a href="/?page=privacy" target="_self" style="color:{MUTED};">'
+        f'Privacy policy</a><a href="https://github.com/sainyambansal0309/portfolio-tracker" target="_blank" '
+        f'rel="noopener noreferrer" style="color:{MUTED};">GitHub</a></span></div>'
+    )
+
 
 PRIVACY_CONTACT = "sainyam.bansal0309@gmail.com"
 
@@ -425,7 +467,7 @@ def show_comparison_page(user_email: str) -> None:
                 xaxis=dict(gridcolor="#13233F"),
                 yaxis=dict(gridcolor="#13233F", ticksuffix="%", side="right"),
             )
-            st.plotly_chart(fig, key=f"compare_{market}")
+            st.plotly_chart(fig, key=f"compare_{market}", config={"displayModeBar": False})
 
 
 current_page = st.query_params.get("page", "portfolio")
@@ -894,7 +936,7 @@ def stock_chart(symbol: str, avg_cost: float | None) -> None:
                      spikemode="across", spikecolor="#4B5A75", spikethickness=1, spikedash="dot")
     fig.update_yaxes(gridcolor="#121A2A", side="right")
     fig.update_yaxes(showgrid=False, showticklabels=False, row=2, col=1)
-    st.plotly_chart(fig, key="stock_chart")
+    st.plotly_chart(fig, key="stock_chart", config={"displayModeBar": False})
 
 
 def position_card(v: dict, sign: str, weight: float | None) -> str:
@@ -1197,7 +1239,8 @@ with chart_col.container(key="card_performance"):
             f'<span><span style="color:{MUTED}">╌</span> {index_name} '
             f'<b style="color:{colour_for(theirs)}">{pct(theirs, 1)}</b></span></div>'
         )
-        st.plotly_chart(performance_chart(growth, index_name), key="performance_chart")
+        st.plotly_chart(performance_chart(growth, index_name), key="performance_chart",
+                        config={"displayModeBar": False})
 with holdings_col.container(key="card_holdings"):
     title_col, button_col = st.columns([2, 1], vertical_alignment="center")
     title_col.markdown("**Holdings**")

@@ -44,6 +44,9 @@ header[data-testid="stHeader"] { background: transparent; }
 .st-key-submit_SELL button { background: #DC2626 !important; border-color: #DC2626 !important; color: #FFFFFF !important; }
 .st-key-stock_buy button { background: #16A34A !important; border-color: #16A34A !important; color: #FFFFFF !important; }
 .st-key-stock_sell button { border-color: #DC2626 !important; color: #FCA5A5 !important; }
+.st-key-landing_login button { background: #E6EBF2 !important; color: #070B14 !important; border-color: #E6EBF2 !important; font-weight: 600 !important; }
+.st-key-top_login button { background: #E6EBF2 !important; color: #070B14 !important; border-color: #E6EBF2 !important; }
+.st-key-landing_login button, .st-key-landing_demo button { padding: 0.7rem 1rem; }
 </style>
 """
 
