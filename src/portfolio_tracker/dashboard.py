@@ -19,7 +19,7 @@ from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
 import portfolio_tracker.analytics as analytics
 from portfolio_tracker.styles import inject_styles, jarvis_icon
 from portfolio_tracker.formatting import group_indian, money, pct
-from portfolio_tracker.fundamentals import key_stats, quarterly_results
+from portfolio_tracker.fundamentals import backup_stats, key_stats, quarterly_results
 from portfolio_tracker.health import health_checks, score_label, total_score
 from portfolio_tracker.news import company_news
 
@@ -263,14 +263,10 @@ def load_history(symbol: str, period: str, interval: str) -> pd.DataFrame:
     return yf.Ticker(symbol).history(period=period, interval=interval)
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
 def load_company_name(symbol: str) -> str:
-    """The company's full name, remembered for a day."""
-    try:
-        info = yf.Ticker(symbol).info
-        return info.get("longName") or info.get("shortName") or symbol
-    except Exception:
-        return symbol
+    """The company's full name, or the symbol if we can't find it."""
+    info = load_info(symbol)
+    return info.get("longName") or info.get("shortName") or symbol
 
 
 def exchange_label(symbol: str) -> str:
@@ -517,13 +513,9 @@ def load_previous_close(symbol: str) -> float | None:
         return None
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
 def load_sector(symbol: str) -> str:
-    """A company's sector (e.g. Technology), remembered for a day."""
-    try:
-        return yf.Ticker(symbol).info.get("sector") or "Other"
-    except Exception:
-        return "Other"
+    """A company's sector (e.g. Technology)."""
+    return load_info(symbol).get("sector") or "Other"
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
@@ -819,13 +811,13 @@ def show_holdings(view: pd.DataFrame, sign: str) -> None:
         selection_mode="single-row",
         key=f"holdings_{sign}",
         column_config={
-            "Stock": st.column_config.TextColumn(width="small"),
+            "Stock": st.column_config.TextColumn(width="medium"),
             "Price": st.column_config.TextColumn(width="small"),
             "Weight": st.column_config.ProgressColumn(
                 format="%.0f%%", min_value=0, max_value=100, width="small"),
             "P&L": st.column_config.TextColumn(width="small"),
         },
-        width="stretch",
+        
     )
     if event.selection.rows:
         st.query_params["stock"] = view.iloc[event.selection.rows[0]]["symbol"]
@@ -848,12 +840,44 @@ def market_view(df: pd.DataFrame, market: str) -> pd.DataFrame:
 # ---------------------------------------------------------------- the stock page
 
 @st.cache_data(ttl=86400, show_spinner=False)
+def load_full_info(symbol: str) -> dict:
+    """Everything Yahoo knows about a company, remembered for a day.
+
+    Raises an error if Yahoo refuses, because Streamlit never remembers an error.
+    """
+    info = yf.Ticker(symbol).info or {}
+    if not (info.get("longName") or info.get("shortName")):
+        raise ValueError(f"Yahoo sent no details for {symbol}")
+    return info
+
+
+@st.cache_data(ttl=900, show_spinner=False)
 def load_info(symbol: str) -> dict:
-    """Company details and ratios from Yahoo Finance, remembered for a day."""
+    """Company details. If Yahoo refuses, use its search for the name and sector,
+    and try the full details again after 15 minutes."""
     try:
-        return yf.Ticker(symbol).info or {}
+        return load_full_info(symbol)
     except Exception:
-        return {}
+        pass
+    try:
+        for match in yf.Search(symbol, max_results=5).quotes:
+            if match.get("symbol") == symbol:
+                return {
+                    "longName": match.get("longname") or match.get("shortname"),
+                    "sector": match.get("sector"),
+                }
+    except Exception:
+        pass
+    return {}
+
+
+@st.cache_data(ttl=900, show_spinner=False)
+def load_stats(symbol: str) -> dict:
+    """The numbers for the Fundamentals cards, worked out by us where Yahoo's are missing."""
+    info = load_info(symbol)
+    if info.get("marketCap"):
+        return info
+    return {**info, **backup_stats(yf.Ticker(symbol))}
 
 
 @st.cache_data(ttl=86400, show_spinner=False)
@@ -1040,7 +1064,7 @@ def plain_number(value: float, sign: str) -> str:
 def show_fundamentals(symbol: str, sign: str) -> None:
     """Fundamentals tab: 8 key ratios, then the last few quarters' results."""
     with st.spinner("Loading company numbers…"):
-        info = load_info(symbol)
+        info = load_stats(symbol)
         quarters = load_quarters(symbol)
 
     cards = "".join(

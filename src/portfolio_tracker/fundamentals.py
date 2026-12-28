@@ -86,3 +86,98 @@ def key_stats(info: dict, sign: str) -> list[tuple[str, str]]:
         ("Dividend yield", num("trailingAnnualDividendYield", lambda v: f"{v * 100:.2f}%")),
         ("52-week range", week_range),
     ]
+
+def _latest(stmt: pd.DataFrame | None, names: list[str]) -> float | None:
+    """The most recent reported value of the first row that exists."""
+    if stmt is None or stmt.empty:
+        return None
+    row = _first_row(stmt[sorted(stmt.columns, reverse=True)], names)
+    values = row.dropna() if row is not None else []
+    return float(values.iloc[0]) if len(values) else None
+
+
+def _last_four_quarters(stmt: pd.DataFrame | None, names: list[str]) -> float | None:
+    """Sum of the latest four quarters, or None if any of them is missing."""
+    if stmt is None or stmt.empty:
+        return None
+    row = _first_row(stmt[sorted(stmt.columns, reverse=True)], names)
+    if row is None or len(row) < 4 or row.iloc[:4].isna().any():
+        return None
+    return float(row.iloc[:4].sum())
+
+
+def ratios_from_statements(
+    price: float | None,
+    shares: float | None,
+    income: pd.DataFrame | None,
+    balance: pd.DataFrame | None,
+    dividends_last_year: float | None = None,
+) -> dict:
+    """Work out the key ratios ourselves, using the same names as Yahoo's `info`."""
+    profit = _last_four_quarters(income, ["Net Income", "Net Income Common Stockholders"])
+    revenue = _last_four_quarters(income, ["Total Revenue", "Operating Revenue"])
+    equity = _latest(balance, ["Stockholders Equity", "Common Stock Equity"])
+    debt = _latest(balance, ["Total Debt"])
+    shares = shares or _latest(balance, ["Ordinary Shares Number", "Share Issued"])
+    out = {}
+
+    # These compare one statement number with another.
+    if equity and equity > 0:
+        if profit is not None:
+            out["returnOnEquity"] = profit / equity
+        if debt is not None:
+            out["debtToEquity"] = debt / equity * 100  # Yahoo's format: 41.2 means 0.41
+
+    if price and dividends_last_year is not None:
+        out["trailingAnnualDividendYield"] = dividends_last_year / price
+    if not price or not shares:
+        return out
+    market_cap = price * shares
+    out["marketCap"] = market_cap
+
+    # These compare the share price with the statements. A few Indian companies report
+    # in US dollars; their value then looks like hundreds of times their sales.
+    # Show nothing rather than a wrong number.
+    if revenue and market_cap / revenue > 60:
+        return out
+    if profit is not None:
+        out["trailingEps"] = profit / shares
+        if profit > 0:
+            out["trailingPE"] = market_cap / profit
+    if equity and equity > 0:
+        out["priceToBook"] = market_cap / equity
+    return out
+
+
+def backup_stats(ticker) -> dict:
+    """Key ratios for a yfinance Ticker without using `ticker.info`.
+
+    Each piece is optional: if one request fails, the others are still used.
+    """
+    def attempt(get):
+        try:
+            return get()
+        except Exception:
+            return None
+
+    price = attempt(lambda: float(ticker.fast_info["lastPrice"]))
+    dividends = attempt(lambda: ticker.dividends)
+    paid = None
+    if dividends is not None:
+        paid = 0.0
+        if len(dividends):
+            year_ago = pd.Timestamp.now(tz=dividends.index.tz) - pd.Timedelta(days=365)
+            paid = float(dividends[dividends.index >= year_ago].sum())
+
+    out = ratios_from_statements(
+        price,
+        attempt(lambda: float(ticker.fast_info["shares"])),
+        attempt(lambda: ticker.quarterly_income_stmt),
+        attempt(lambda: ticker.quarterly_balance_sheet),
+        paid,
+    )
+    low = attempt(lambda: float(ticker.fast_info["yearLow"]))
+    high = attempt(lambda: float(ticker.fast_info["yearHigh"]))
+    if low and high:
+        out["fiftyTwoWeekLow"], out["fiftyTwoWeekHigh"] = low, high
+    return out

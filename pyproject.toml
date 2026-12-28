@@ -1,7 +1,7 @@
 [project]
 name = "portfolio-tracker"
 version = "0.1.0"
-description = "Add your description here"
+description = "Jarvis: a portfolio tracker for Indian and US stocks"
 readme = "README.md"
 authors = [
     { name = "Sainyam", email = "sainyam.bansal0309@gmail.com" }
