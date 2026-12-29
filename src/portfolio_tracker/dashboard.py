@@ -580,6 +580,14 @@ def colour_for(number: float) -> str:
     return UP if number > 0 else DOWN if number < 0 else MUTED
 
 
+def price_label(as_of: str) -> str:
+    """'Official closing price' once the market has shut, 'Live price' while it's trading."""
+    if as_of.endswith(" close"):
+        day = date.fromisoformat(as_of.removesuffix(" close"))
+        return f"Official closing price · {day.day} {day:%b %Y}"
+    return f"Live price · as of {as_of}"
+
+
 def order_summary(price: float, quantity: int, side: str, sign: str) -> str:
     """Price × quantity = what you pay (buy) or receive (sell)."""
     total = price * quantity
@@ -685,7 +693,7 @@ def show_trade_page(user_email: str) -> None:
             f'<div style="font-size:12px;color:{MUTED};margin-top:4px;">{chosen} · {exchange_label(chosen)}</div></div>'
             f'<div style="text-align:right;"><div style="font-size:28px;font-weight:600;'
             f'font-variant-numeric:tabular-nums;">{money(price, sign)}</div>'
-            f'<div style="font-size:12px;color:{MUTED};margin-top:2px;">Live price · as of {quote["as_of"]}</div></div></div>'
+            f'<div style="font-size:12px;color:{MUTED};margin-top:2px;">{price_label(quote["as_of"])}</div></div></div>'
             f'<div style="font-size:12px;color:{MUTED};margin-top:14px;">{held}</div>'
         )
 
@@ -1206,6 +1214,7 @@ def show_stock_page(symbol: str, user_email: str) -> None:
             st.html(f'<div style="display:flex;align-items:baseline;gap:12px;">'
                     f'<span style="font-size:30px;font-weight:600;font-variant-numeric:tabular-nums;">'
                     f'{money(price, sign)}</span>{change}</div>')
+            st.caption(price_label(price_of(symbol)["as_of"]))
         except Exception:
             st.warning("Couldn't load the live price right now.")
     with buttons_col:
