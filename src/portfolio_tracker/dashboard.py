@@ -1495,9 +1495,46 @@ if current_page == "trade":
 
 # ---------------------------------------------------------------- the dashboard page
 
+def open_stock(symbol: str) -> None:
+    """Open a stock's own page and empty the search box."""
+    st.session_state["home_query"] = ""
+    go_to("portfolio")
+    st.query_params["stock"] = symbol
+
+
+def show_search() -> None:
+    """Search box on the dashboard: pick a result to open that stock's page."""
+    query = st.text_input(
+        "Search stocks", placeholder="Search any Indian or US stock, e.g. Infosys, Reliance, Apple",
+        label_visibility="collapsed", key="home_query",
+    )
+    if not query.strip():
+        return
+    try:
+        matches = find_stocks(query)[:6]
+    except Exception:
+        st.error("Stock search isn't working right now. Please try again in a minute.")
+        return
+    if not matches:
+        st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
+        return
+    for column, match in zip(st.columns(3) * 2, matches):
+        column.button(
+            f"{match['name']} · {match['exchange']}", key=f"found_{match['symbol']}",
+            on_click=open_stock, args=(match["symbol"],), width="stretch",
+        )
+
+
+if "market_switch" not in st.session_state:
+    owned = [h.symbol for h in build_holdings(user_trades(user_email)).values() if h.quantity > 0]
+    only_us = bool(owned) and not any(is_indian(symbol) for symbol in owned)
+    st.session_state["market_switch"] = "US" if only_us else "India"
+
 greeting_col, switch_col = st.columns([4, 1], vertical_alignment="bottom")
 with greeting_col:
     show_greeting()
+
+show_search()
 
 if "flash" in st.session_state:
     st.success(st.session_state.pop("flash"))
@@ -1509,17 +1546,23 @@ if df.empty:
     st.button("Buy your first stock", type="primary", on_click=open_trade_for, args=(None, "BUY"))
     st.stop()
 
-markets = [m for m in ("India", "US") if (df["market"] == m).any()]
 market = switch_col.segmented_control(
     "Market",
-    options=markets,
+    options=["India", "US"],
     format_func={"India": "India ₹", "US": "US $"}.get,
-    default=markets[0],
     label_visibility="collapsed",
     key="market_switch",
     width="stretch",
-) or markets[0]
+) or "India"
 sign = "₹" if market == "India" else "$"
+
+if not (df["market"] == market).any():
+    word, example = ("Indian", "Infosys") if market == "India" else ("US", "Apple")
+    st.html(kpi_card(f"{word} portfolio", money(0, sign, 0),
+                     f"You don't own any {word} stocks yet. Search above, e.g. {example}, to add your first one."))
+    st.button("Buy a US stock" if market == "US" else "Buy an Indian stock",
+              type="primary", on_click=open_trade_for, args=(None, "BUY"))
+    st.stop()
 
 with st.spinner("Checking today's moves…"):
     view = market_view(df, market)
