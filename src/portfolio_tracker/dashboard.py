@@ -585,6 +585,10 @@ def price_label(as_of: str) -> str:
     if as_of.endswith(" close"):
         day = date.fromisoformat(as_of.removesuffix(" close"))
         return f"Official closing price · {day.day} {day:%b %Y}"
+    if as_of.endswith(" UTC"):  # US prices come with UTC time, so show Indian time instead
+        utc = datetime.strptime(as_of, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+        when = utc.astimezone(IST)
+        as_of = f"{when.day} {when:%b, %I:%M %p} IST"
     return f"Live price · as of {as_of}"
 
 
@@ -682,7 +686,7 @@ def show_trade_page(user_email: str) -> None:
 
     holding = build_holdings(user_trades(user_email)).get(chosen)
     if holding and holding.quantity > 0:
-        held = f"You hold {holding.quantity:g} shares · avg {money(holding.avg_cost, sign)}"
+        held = f"You hold {holding.quantity:g} share{'' if holding.quantity == 1 else 's'} · avg {money(holding.avg_cost, sign)}"
     else:
         held = "You don't hold this stock yet"
 
@@ -696,6 +700,9 @@ def show_trade_page(user_email: str) -> None:
             f'<div style="font-size:12px;color:{MUTED};margin-top:2px;">{price_label(quote["as_of"])}</div></div></div>'
             f'<div style="font-size:12px;color:{MUTED};margin-top:14px;">{held}</div>'
         )
+    with left.container(key="card_trade_chart"):
+        owned = holding is not None and holding.quantity > 0
+        stock_chart(chosen, holding.avg_cost if owned else None, height=340)
 
     with right.container(key="card_order"):
         if "trade_side" not in st.session_state:
@@ -970,7 +977,7 @@ def open_trade_for(symbol: str | None, side: str) -> None:
     go_to("trade")
 
 
-def stock_chart(symbol: str, avg_cost: float | None) -> None:
+def stock_chart(symbol: str, avg_cost: float | None, height: int = 470) -> None:
     """Price chart like a trading app: solid candles, volume bars below, no weekend gaps."""
     sign = "₹" if is_indian(symbol) else "$"
     period_col, type_col = st.columns([3, 1.4])
@@ -1031,7 +1038,7 @@ def stock_chart(symbol: str, avg_cost: float | None) -> None:
         fig.update_xaxes(rangebreaks=[dict(values=closed_days)])
 
     fig.update_layout(
-        height=470, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
+        height=height, paper_bgcolor="rgba(0,0,0,0)", plot_bgcolor="rgba(0,0,0,0)",
         font_color="#A3AEC2", showlegend=False, hovermode="x unified", bargap=0.15,
         margin=dict(t=10, b=10, l=0, r=0),
     )
@@ -1237,7 +1244,7 @@ def show_stock_page(symbol: str, user_email: str) -> None:
             try:
                 v = value_holding(holding, price_of(symbol))
             except Exception:
-                st.caption(f"You hold {holding.quantity:g} shares. The value appears when the price is back.")
+                st.caption(f"You hold {holding.quantity:g} share{'' if holding.quantity == 1 else 's'}. The value appears when the price is back.")
             else:
                 try:
                     total = sum(
