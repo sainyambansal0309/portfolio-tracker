@@ -1,4 +1,5 @@
 import os
+import time
 from pathlib import Path
 
 import psycopg
@@ -16,7 +17,13 @@ def get_connection() -> psycopg.Connection:
     """Open a connection to the portfolio database."""
     if not DATABASE_URL:
         raise RuntimeError("DATABASE_URL is missing. Add it to your .env file.")
-    return psycopg.connect(DATABASE_URL)
+    for attempt in range(3):  # the free database sleeps, so the first try can fail
+        try:
+            return psycopg.connect(DATABASE_URL, connect_timeout=10)
+        except psycopg.OperationalError:
+            if attempt == 2:
+                raise
+            time.sleep(1)
 
 
 def create_tables() -> None:

@@ -53,7 +53,7 @@ sources, quarterly results, and a health score that explains itself.
 | API | FastAPI with Pydantic validation (`/trades`, `/portfolio`) |
 | Database | PostgreSQL (Neon in the cloud), psycopg 3, parameterised SQL |
 | Market data | Finnhub (US prices and news), yfinance (Indian prices, history, fundamentals, results dates), Google News RSS (Indian news) |
-| Quality | pytest (44 tests), uv for packages and the lock file |
+| Quality | pytest (51 tests), uv for packages and the lock file |
 | Hosting | Streamlit Community Cloud; Google Cloud OAuth for sign-in |
 
 ```mermaid
@@ -94,7 +94,7 @@ src/portfolio_tracker/
 ├── db.py             # PostgreSQL access
 ├── api.py            # FastAPI endpoints
 └── seed_demo.py      # fills the demo portfolio with real historical prices
-tests/                # 44 pytest tests
+tests/                # 51 pytest tests
 schema.sql            # database tables
 ```
 
@@ -130,19 +130,16 @@ uv run uvicorn portfolio_tracker.api:app --reload          # the API (docs at /d
 ## Honest limitations
 
 - Prices can be delayed by a few minutes, and Indian prices come from an unofficial source (yfinance).
-- Market open/closed doesn't account for exchange holidays yet.
-- Today's P&L treats a stock bought today as if it was held since yesterday's close.
 - US holdings are converted to ₹ at today's rate, not the rate on the day you bought.
 - Yahoo usually has only the last 4–5 quarters of results. Companies that report in another currency (Infosys reports in US dollars) are converted at today's rate.
 - Stock splits and bonus shares after you buy aren't adjusted for yet.
-- The index comparison includes dividends for your stocks but not for the index, which slightly favours your portfolio.
+- The index comparison uses price changes only: dividends are left out for both your stocks and the index.
 
 ## What's next
 
 - A stock history page with realised P&L per trade, and editing a trade
 - Importing past trades from a Groww or Zerodha CSV
 - Price alerts
-- Holiday calendars for NSE and US markets
 
 ---
 

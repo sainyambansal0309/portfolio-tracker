@@ -33,7 +33,7 @@ def build_holdings(trades: list[Trade]) -> dict[str, Holding]:
 
         if trade.side == "BUY":
             total_cost = holding.cost_basis + trade.quantity * trade.price
-            holding.quantity += trade.quantity
+            holding.quantity = round(holding.quantity + trade.quantity, 4)
             holding.avg_cost = total_cost / holding.quantity
 
         elif trade.side == "SELL":
@@ -43,7 +43,7 @@ def build_holdings(trades: list[Trade]) -> dict[str, Holding]:
                     f"you hold {holding.quantity:g}."
                 )
             holding.realized_pnl += (trade.price - holding.avg_cost) * trade.quantity
-            holding.quantity -= trade.quantity
+            holding.quantity = round(holding.quantity - trade.quantity, 4)
             if holding.quantity == 0:
                 holding.avg_cost = 0.0
 
@@ -51,6 +51,28 @@ def build_holdings(trades: list[Trade]) -> dict[str, Holding]:
             raise ValueError(f"Unknown trade side: {trade.side}")
 
     return holdings
+
+
+def todays_pnl(trades: list[Trade], price: float, previous_close: float, session: date) -> float:
+    """Today's gain or loss on the shares of one stock still held.
+
+    Shares you already owned are compared with the previous close. Shares bought in
+    this session are compared with what you paid, because you didn't own them before.
+    """
+    held = 0.0
+    new_quantity = new_cost = 0.0
+    for t in trades:
+        held += t.quantity if t.side == "BUY" else -t.quantity
+        if t.side == "BUY" and t.trade_date >= session:
+            new_quantity += t.quantity
+            new_cost += t.quantity * t.price
+    held = round(held, 4)
+    new_held = min(new_quantity, held)
+    gain = (held - new_held) * (price - previous_close)
+    if new_held > 0:
+        gain += new_held * (price - new_cost / new_quantity)
+    return gain
+
 
 def value_holding(holding: Holding, quote: dict | None = None) -> dict:
     """Add live price, market value and unrealized P&L to a holding.

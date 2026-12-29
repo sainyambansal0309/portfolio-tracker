@@ -1,6 +1,10 @@
 """Key ratios and past quarterly results for one company (data from Yahoo Finance)."""
 
+import math
+
 import pandas as pd
+
+from portfolio_tracker.formatting import money
 
 QUARTER_OF_FY = {6: 1, 9: 2, 12: 3, 3: 4}  # Indian financial year starts in April
 
@@ -28,7 +32,8 @@ def quarterly_results(
     Columns: quarter, revenue, net_profit, margin (%), eps, profit_yoy (%).
     Money is in ₹ crore for Indian companies and $ million for US ones.
     `rate` converts the company's reporting currency (Infosys reports in US dollars).
-    `shares` lets us work out EPS for quarters where Yahoo leaves it empty.
+    `shares` (all share classes together) lets us work out EPS where Yahoo leaves it
+    empty, or gives it for a different kind of share.
     """
     if stmt is None or stmt.empty:
         return pd.DataFrame()
@@ -52,10 +57,10 @@ def quarterly_results(
         old = profit[year_ago] if year_ago is not None else None
         yoy = (net - old) / abs(old) * 100 if old is not None and pd.notna(old) and old != 0 else None
         quarter_eps = eps[quarter_end] if eps is not None else None
-        if pd.notna(quarter_eps):
-            quarter_eps = quarter_eps * rate
-        else:
-            quarter_eps = net * rate / shares if shares else None
+        quarter_eps = quarter_eps * rate if pd.notna(quarter_eps) else None
+        ours = net * rate / shares if shares else None
+        if ours and (quarter_eps is None or not 0.5 <= quarter_eps / ours <= 2):
+            quarter_eps = ours
         rows.append({
             "quarter": quarter_label(pd.Timestamp(quarter_end), indian),
             "revenue": rev / unit,
@@ -68,6 +73,8 @@ def quarterly_results(
 
 
 def _big_money(value: float, sign: str) -> str:
+    if value < 0:
+        return "—"
     if sign == "₹":
         if value >= 1e12:
             return f"₹{value / 1e12:.2f} lakh cr"
@@ -82,15 +89,18 @@ def key_stats(info: dict, sign: str) -> list[tuple[str, str]]:
     """The 8 numbers on the Fundamentals tab, as (label, text). Missing ones show '—'."""
     def num(key, fmt):
         value = info.get(key)
-        return fmt(value) if isinstance(value, (int, float)) else "—"
+        if not isinstance(value, (int, float)) or not math.isfinite(value):
+            return "—"
+        return fmt(value).replace("-", "−")
 
     low, high = info.get("fiftyTwoWeekLow"), info.get("fiftyTwoWeekHigh")
-    week_range = f"{sign}{low:,.0f} – {high:,.0f}" if low and high else "—"
+    places = 2 if low and low < 100 else 0  # cheap shares need the paise
+    week_range = f"{money(low, sign, places)} – {money(high, sign, places)}" if low and high else "—"
     return [
         ("Market cap", num("marketCap", lambda v: _big_money(v, sign))),
         ("P/E ratio", num("trailingPE", lambda v: f"{v:.1f}")),
         ("P/B ratio", num("priceToBook", lambda v: f"{v:.1f}")),
-        ("EPS (last 12 months)", num("trailingEps", lambda v: f"{sign}{v:,.2f}")),
+        ("EPS (last 12 months)", num("trailingEps", lambda v: money(v, sign))),
         ("Return on equity", num("returnOnEquity", lambda v: f"{v * 100:.1f}%")),
         # Yahoo gives debt/equity as a percentage (41.2 means 0.41)
         ("Debt / equity", num("debtToEquity", lambda v: f"{v / 100:.2f}")),
@@ -114,6 +124,8 @@ def _last_four_quarters(stmt: pd.DataFrame | None, names: list[str]) -> float | 
     row = _first_row(stmt[sorted(stmt.columns, reverse=True)], names)
     if row is None or len(row) < 4 or row.iloc[:4].isna().any():
         return None
+    if (pd.Timestamp(row.index[0]) - pd.Timestamp(row.index[3])).days > 300:
+        return None  # a quarter is missing in between, so these four aren't one year
     return float(row.iloc[:4].sum())
 
 
@@ -172,14 +184,68 @@ def dividends_last_year(ticker) -> float | None:
         return None
 
 
-def reports_in_dollars(market_cap: float | None, stmt: pd.DataFrame | None) -> bool:
-    """A guess for Indian companies when Yahoo doesn't tell us the reporting currency.
+def reports_in_dollars(market_cap: float | None, stmt: pd.DataFrame | None, limit: float = 60) -> bool:
+    """Work out from the numbers whether an Indian company's statements are in dollars.
 
     A rupee market value of more than 60 times yearly sales isn't realistic for a normal
     company, so the statements must be in dollars.
     """
-    revenue = _last_four_quarters(stmt, ["Total Revenue", "Operating Revenue"])
-    return bool(market_cap and revenue and revenue > 0 and market_cap / revenue > 60)
+    if stmt is None or stmt.empty:
+        return False
+    row = _first_row(stmt, ["Total Revenue", "Operating Revenue"])
+    sales = row.dropna() if row is not None else []
+    if not market_cap or not len(sales):
+        return False
+    yearly = float(sales.mean()) * 4  # an average, so a missing quarter doesn't matter
+    return yearly > 0 and market_cap / yearly > limit
+
+
+def statement_currency(
+    label: str | None, shown_in: str, market_cap: float | None, stmt: pd.DataFrame | None
+) -> str:
+    """The currency the statements are really in.
+
+    Yahoo says both Infosys and HCLTech report in dollars. Infosys' numbers are in dollars,
+    but HCLTech's are already in rupees, so for Indian companies we check the size too.
+    """
+    if shown_in != "INR":
+        return label or shown_in
+    if label == "USD" and market_cap:
+        return "USD" if reports_in_dollars(market_cap, stmt, limit=20) else "INR"
+    if not label:
+        return "USD" if reports_in_dollars(market_cap, stmt) else "INR"
+    return label
+
+
+def total_shares(info: dict) -> float | None:
+    """All of a company's shares. Yahoo's `sharesOutstanding` counts only one class,
+    which is about half of Alphabet and Berkshire Hathaway."""
+    price = info.get("currentPrice")
+    if info.get("marketCap") and price:
+        return info["marketCap"] / price
+    return info.get("sharesOutstanding")
+
+
+def price_to_book(info: dict, equity: float | None) -> float | None:
+    """Yahoo's P/B, checked against P/E × return on equity (the two should nearly match).
+
+    Yahoo mixes currencies or share classes for companies like Toyota and Berkshire.
+    Then we use market value / `equity` (in the share's currency), or show nothing.
+    """
+    given = info.get("priceToBook")
+    pe, roe = info.get("trailingPE"), info.get("returnOnEquity")
+    if not all(isinstance(x, (int, float)) and x > 0 for x in (pe, roe)):
+        return given
+    expected = pe * roe
+    if isinstance(given, (int, float)) and 1 / 3 <= given / expected <= 3:
+        return given
+    ours = info["marketCap"] / equity if equity and equity > 0 and info.get("marketCap") else None
+    return ours if ours and 1 / 3 <= ours / expected <= 3 else None
+
+
+def book_value(balance: pd.DataFrame | None) -> float | None:
+    """Shareholders' money in the company, from the latest balance sheet."""
+    return _latest(balance, ["Stockholders Equity", "Common Stock Equity"])
 
 
 def backup_stats(ticker) -> dict:

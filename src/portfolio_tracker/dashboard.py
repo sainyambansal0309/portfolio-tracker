@@ -1,6 +1,7 @@
 from datetime import date, datetime, timedelta, timezone
 from zoneinfo import ZoneInfo
 from html import escape
+import re
 
 import pandas as pd
 import streamlit as st
@@ -9,9 +10,9 @@ import base64
 import plotly.graph_objects as go
 from plotly.subplots import make_subplots
 
-from portfolio_tracker.db import DEMO_EMAIL, create_tables, list_trades, load_trades
-from portfolio_tracker.market_data import get_price, is_indian, search_stocks
-from portfolio_tracker.portfolio import Trade, build_holdings, value_holding
+from portfolio_tracker.db import DEMO_EMAIL, create_tables, load_trades
+from portfolio_tracker.market_data import exchange_today, get_price, is_indian, search_stocks
+from portfolio_tracker.portfolio import Trade, build_holdings, todays_pnl, value_holding
 from portfolio_tracker.prices import get_latest_price
 from portfolio_tracker.services import record_trade
 from pathlib import Path
@@ -20,7 +21,8 @@ import portfolio_tracker.analytics as analytics
 from portfolio_tracker.styles import inject_styles, jarvis_icon
 from portfolio_tracker.formatting import group_indian, money, pct
 from portfolio_tracker.fundamentals import (
-    backup_stats, dividends_last_year, key_stats, quarterly_results, reports_in_dollars,
+    backup_stats, book_value, dividends_last_year, key_stats, price_to_book, quarterly_results,
+    statement_currency, total_shares,
 )
 from portfolio_tracker.health import health_checks, score_label, total_score
 from portfolio_tracker.news import company_news
@@ -33,9 +35,6 @@ def init_database() -> bool:
     """Create or upgrade the database tables once, when the app starts."""
     create_tables()
     return True
-
-
-init_database()
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -250,6 +249,14 @@ if is_demo and not st.user.is_logged_in:
 else:
     user_email = st.user.email
 
+try:
+    init_database()
+    user_trades(user_email)  # remembered, so the pages below don't ask the database again
+except Exception:
+    st.error("Jarvis can't reach its database right now. Your trades are safe. "
+             "Please refresh the page in a minute.")
+    st.stop()
+
 PERIODS = {
     "1D": ("1d", "5m"),
     "1M": ("1mo", "1d"),
@@ -262,7 +269,8 @@ PERIODS = {
 @st.cache_data(ttl=300, show_spinner=False)
 def load_history(symbol: str, period: str, interval: str) -> pd.DataFrame:
     """Price history for the chart, refreshed every 5 minutes."""
-    history = yf.Ticker(symbol).history(period=period, interval=interval)
+    # Real traded prices (adjusted for splits, not dividends), the same as TradingView and Groww.
+    history = yf.Ticker(symbol).history(period=period, interval=interval, auto_adjust=False)
     return history.dropna(subset=["Close"]) if not history.empty else history
 
 
@@ -283,10 +291,10 @@ def exchange_label(symbol: str) -> str:
 def tradingview_url(symbol: str) -> str:
     """Link to the stock's page on TradingView's website."""
     if symbol.endswith(".NS"):
-        return f"https://www.tradingview.com/symbols/NSE-{symbol[:-3]}/"
+        return f"https://www.tradingview.com/symbols/NSE-{re.sub('[&-]', '_', symbol[:-3])}/"
     if symbol.endswith(".BO"):
-        return f"https://www.tradingview.com/symbols/BSE-{symbol[:-3]}/"
-    return f"https://www.tradingview.com/symbols/{symbol}/"
+        return f"https://www.tradingview.com/symbols/BSE-{re.sub('[&-]', '_', symbol[:-3])}/"
+    return f"https://www.tradingview.com/symbols/{symbol.replace('-', '.')}/"
 
 
 def back_to_portfolio() -> None:
@@ -359,12 +367,25 @@ MARKET_HOURS = {
 }
 
 
+@st.cache_data(ttl=300, show_spinner=False)
+def last_trading_day(market: str) -> date:
+    """The day the market's index last moved, which tells us about holidays."""
+    symbol = BENCHMARKS[market][0]
+    return yf.Ticker(symbol).history(period="1d", interval="5m").index[-1].date()
+
+
 def market_status(market: str = "India") -> str:
-    """'NSE open' / 'US market closed', using that exchange's own clock (holidays not counted)."""
+    """'NSE open' / 'US market closed', using that exchange's own clock and holidays."""
     name, zone, (open_h, open_m), (close_h, close_m) = MARKET_HOURS[market]
     now = datetime.now(ZoneInfo(zone))
     minutes = now.hour * 60 + now.minute
     is_open = now.weekday() < 5 and open_h * 60 + open_m <= minutes < close_h * 60 + close_m
+    # Prices arrive up to 15 minutes late, so check for a holiday once the day is under way.
+    if is_open and minutes >= open_h * 60 + open_m + 30:
+        try:
+            is_open = last_trading_day(market) == now.date()
+        except Exception:
+            pass
     dot = "#22C55E" if is_open else "#64748B"
     word = "open" if is_open else "closed"
     return (
@@ -538,11 +559,25 @@ def load_usd_inr() -> float | None:
         return None
 
 
-@st.cache_data(ttl=300, show_spinner=False)
+def session_day(as_of: str) -> date:
+    """The trading day a price belongs to, on the exchange's own calendar."""
+    if as_of.endswith(" UTC"):
+        utc = datetime.strptime(as_of, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+        return utc.astimezone(ZoneInfo("America/New_York")).date()
+    return date.fromisoformat(as_of[:10])
+
+
+@st.cache_data(ttl=3600, show_spinner=False)
+def close_before(symbol: str, day: date) -> float:
+    """The last official closing price before the given trading day."""
+    closes = yf.Ticker(symbol).history(period="1mo", auto_adjust=False)["Close"].dropna()
+    return float(closes[closes.index.date < day].iloc[-1])
+
+
 def load_previous_close(symbol: str) -> float | None:
-    """The closing price of the session before the latest one, for today's P&L."""
+    """The official close of the session before the latest price, for today's P&L."""
     try:
-        return float(yf.Ticker(symbol).fast_info["previousClose"])
+        return close_before(symbol, session_day(price_of(symbol)["as_of"]))
     except Exception:
         return None
 
@@ -553,9 +588,21 @@ def load_sector(symbol: str) -> str:
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def saved_search(query: str) -> list[dict]:
+    """Search results, remembered for an hour. An empty answer is raised as an error so it
+    isn't remembered: Yahoo sometimes answers with nothing when it's busy."""
+    results = search_stocks(query)
+    if not results:
+        raise LookupError(query)
+    return results
+
+
 def find_stocks(query: str) -> list[dict]:
-    """Search results, remembered for an hour."""
-    return search_stocks(query)
+    """Stocks matching what the user typed (an empty list if there are none)."""
+    try:
+        return saved_search(query.strip().lower())
+    except LookupError:
+        return []
 
 
 @st.cache_data(ttl=60, show_spinner=False)
@@ -585,14 +632,19 @@ def colour_for(number: float) -> str:
 
 def price_label(as_of: str) -> str:
     """'Official closing price' once the market has shut, 'Live price' while it's trading."""
+    fresh = True
     if as_of.endswith(" close"):
         day = date.fromisoformat(as_of.removesuffix(" close"))
         return f"Official closing price · {day.day} {day:%b %Y}"
     if as_of.endswith(" UTC"):  # US prices come with UTC time, so show Indian time instead
         utc = datetime.strptime(as_of, "%Y-%m-%d %H:%M UTC").replace(tzinfo=timezone.utc)
+        new_york = utc.astimezone(ZoneInfo("America/New_York"))
+        if new_york.hour >= 16:
+            return f"Closing price · {new_york.day} {new_york:%b %Y}"
+        fresh = datetime.now(timezone.utc) - utc < timedelta(minutes=30)
         when = utc.astimezone(IST)
         as_of = f"{when.day} {when:%b, %I:%M %p} IST"
-    return f"Live price · as of {as_of}"
+    return f"{'Live' if fresh else 'Last'} price · as of {as_of}"
 
 
 def order_summary(price: float, quantity: int, side: str, sign: str) -> str:
@@ -610,20 +662,20 @@ def order_summary(price: float, quantity: int, side: str, sign: str) -> str:
 
 
 def show_recent_trades(user_email: str) -> None:
-    """Your latest trades, newest first, with a way to delete one."""
-    trades = list_trades(user_email)
+    """Your trades, newest first."""
+    trades = user_trades(user_email)
     with st.container(key="card_recent"):
         st.markdown("**Recent trades**")
         if not trades:
             st.caption("No trades yet.")
             return
-        trades = sorted(trades, key=lambda t: (t["trade_date"], t["id"]), reverse=True)
+        trades = list(reversed(trades))  # the database gives them oldest first
         table = pd.DataFrame({
-            "Date": [f"{t['trade_date']:%d %b %Y}" for t in trades],
-            "Side": [t["side"] for t in trades],
-            "Qty": [float(t["quantity"]) for t in trades],
-            "Price": [money(float(t["price"]), "₹" if is_indian(t["symbol"]) else "$") for t in trades],
-            "Stock": [t["symbol"] for t in trades],
+            "Date": [f"{t.trade_date:%d %b %Y}" for t in trades],
+            "Side": [t.side for t in trades],
+            "Qty": [t.quantity for t in trades],
+            "Price": [money(t.price, "₹" if is_indian(t.symbol) else "$") for t in trades],
+            "Stock": [t.symbol for t in trades],
         })
         styled = (
             table.style
@@ -724,9 +776,11 @@ def show_trade_page(user_email: str) -> None:
         action = "Buy" if side == "BUY" else "Sell"
         if st.button(f"{action} {quantity} {short}", key=f"submit_{side}", type="primary", width="stretch"):
             try:
-                record_trade(Trade(chosen, side, float(quantity), price, today_in_india()), user_email)
+                record_trade(Trade(chosen, side, float(quantity), price, exchange_today(chosen)), user_email)
             except ValueError as error:
                 st.error(str(error))
+            except Exception:
+                st.error("Couldn't save this trade right now. Check Recent trades below before trying again.")
             else:
                 st.session_state["flash"] = (
                     f"Done: {action.lower()} {quantity} {short} at {money(price, sign)}, "
@@ -815,6 +869,8 @@ def brief_card(view: pd.DataFrame, market: str, sign: str, day_pnl: float,
                growth: pd.DataFrame | None, title: str = "Daily brief") -> str:
     """A short plain-English summary of one market's day, built from the numbers."""
     word = "Indian" if market == "India" else "US"
+    if money(day_pnl, sign, 0) == money(0, sign, 0):
+        day_pnl = 0
     if day_pnl > 0:
         first = f"Your {word} stocks are up <b style='color:{UP}'>{money(day_pnl, sign, 0)}</b> today"
     elif day_pnl < 0:
@@ -824,6 +880,7 @@ def brief_card(view: pd.DataFrame, market: str, sign: str, day_pnl: float,
 
     movers = view.dropna(subset=["day_pnl"])
     if day_pnl != 0 and not movers.empty:
+        movers = movers[movers["day_pnl"] * day_pnl > 0]  # only stocks that moved the same way
         drivers = movers.sort_values("day_pnl", ascending=day_pnl < 0).head(2)["short"].tolist()
         first += ", mostly from " + " and ".join(drivers)
     first += "."
@@ -887,6 +944,14 @@ def show_holdings(view: pd.DataFrame, sign: str) -> None:
     st.caption("Click a holding to open its chart.")
 
 
+def day_pnl_of(row: pd.Series, trades: list[Trade]) -> float | None:
+    """Today's P&L for one holding, or None if we don't know the previous close."""
+    if pd.isna(row["prev_close"]):
+        return None
+    own = [t for t in trades if t.symbol == row["symbol"]]
+    return todays_pnl(own, row["price"], row["prev_close"], session_day(row["as_of"]))
+
+
 def market_view(df: pd.DataFrame, market: str) -> pd.DataFrame:
     """One market's holdings with short names, weights, sectors and today's change, biggest first."""
     view = df[df["market"] == market].copy()
@@ -894,7 +959,8 @@ def market_view(df: pd.DataFrame, market: str) -> pd.DataFrame:
     view["weight"] = view["market_value"] / view["market_value"].sum() * 100
     view["prev_close"] = pd.to_numeric(view["symbol"].apply(load_previous_close))
     view["sector"] = view["symbol"].apply(load_sector)
-    view["day_pnl"] = (view["price"] - view["prev_close"]) * view["quantity"]
+    trades = user_trades(user_email)
+    view["day_pnl"] = pd.to_numeric(view.apply(day_pnl_of, axis=1, args=(trades,)))
     view["day_pct"] = (view["price"] / view["prev_close"] - 1) * 100
     return view.sort_values("weight", ascending=False).reset_index(drop=True)
 
@@ -943,34 +1009,56 @@ def load_stats(symbol: str) -> dict:
     # Yahoo mixes currencies in its yield for companies like Infosys, so we work it out.
     paid, price = dividends_last_year(ticker), info.get("currentPrice")
     if paid is not None and price:
-        info = {**info, "trailingAnnualDividendYield": paid / price}
-    return info
+        # Yahoo has no dividend history for some foreign companies (Toyota), only the yield.
+        dividend = paid / price if paid else (info.get("dividendYield") or 0) / 100
+        info = {**info, "trailingAnnualDividendYield": dividend}
+    checked = price_to_book(info, None)
+    if checked is None and info.get("priceToBook"):
+        try:  # Yahoo's P/B is wrong, so work it out from the balance sheet
+            shown_in = "INR" if is_indian(symbol) else "USD"
+            reported_in = info.get("financialCurrency") or shown_in
+            rate = 1.0 if reported_in == shown_in else load_rate(f"{reported_in}{shown_in}")
+            equity = book_value(ticker.quarterly_balance_sheet)
+            checked = price_to_book(info, equity * rate if equity else None)
+        except Exception:
+            pass
+    return {**info, "priceToBook": checked}
 
 
 @st.cache_data(ttl=3600, show_spinner=False)
+def saved_quarters(symbol: str) -> tuple[pd.DataFrame, str | None]:
+    """Quarterly results, remembered for an hour. Raises an error if there are none,
+    because errors aren't remembered and Yahoo may answer next time."""
+    indian = is_indian(symbol)
+    stats = load_stats(symbol)
+    stmt = yf.Ticker(symbol).quarterly_income_stmt
+    shown_in = "INR" if indian else "USD"
+    reported_in = statement_currency(stats.get("financialCurrency"), shown_in, stats.get("marketCap"), stmt)
+    rate = 1.0 if reported_in == shown_in else load_rate(f"{reported_in}{shown_in}")
+    quarters = quarterly_results(stmt, indian, rate, total_shares(stats))
+    if quarters.empty:
+        raise LookupError(symbol)
+    return quarters, None if reported_in == shown_in else reported_in
+
+
 def load_quarters(symbol: str) -> tuple[pd.DataFrame, str | None]:
     """Past quarterly results, and the currency they were converted from (if any)."""
     try:
-        indian = is_indian(symbol)
-        stats = load_stats(symbol)
-        stmt = yf.Ticker(symbol).quarterly_income_stmt
-        shown_in = "INR" if indian else "USD"
-        reported_in = stats.get("financialCurrency")
-        if not reported_in:
-            in_dollars = indian and reports_in_dollars(stats.get("marketCap"), stmt)
-            reported_in = "USD" if in_dollars else shown_in
-        rate = 1.0 if reported_in == shown_in else load_rate(f"{reported_in}{shown_in}")
-        shares = stats.get("sharesOutstanding")
-        return quarterly_results(stmt, indian, rate, shares), None if rate == 1.0 else reported_in
+        return saved_quarters(symbol)
     except Exception:
         return pd.DataFrame(), None
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
+def saved_news(symbol: str, company: str) -> list[dict]:
+    """Last 6 months of news, refreshed every 30 minutes (a failure isn't remembered)."""
+    return company_news(symbol, company)
+
+
 def load_news(symbol: str, company: str) -> list[dict] | None:
-    """Last 6 months of news, refreshed every 30 minutes. None means the source failed."""
+    """Last 6 months of news. None means the source isn't answering right now."""
     try:
-        return company_news(symbol, company)
+        return saved_news(symbol, company)
     except Exception:
         return None
 
@@ -1177,8 +1265,8 @@ def show_fundamentals(symbol: str, sign: str) -> None:
         body = ""
         for _, q in quarters.iterrows():
             bar = max(2, q["revenue"] / top * 100) if top else 0
-            margin = f"{q['margin']:.1f}%" if pd.notna(q["margin"]) else "—"
-            eps = f"{q['eps']:.2f}" if pd.notna(q["eps"]) else "—"
+            margin = f"{q['margin']:.1f}%".replace("-", "−") if pd.notna(q["margin"]) else "—"
+            eps = f"{q['eps']:.2f}".replace("-", "−") if pd.notna(q["eps"]) else "—"
             yoy = q["profit_yoy"]
             yoy_html = (f'<span style="color:{colour_for(yoy)};font-weight:600;">{pct(yoy, 1)}</span>'
                         if pd.notna(yoy) else f'<span style="color:{MUTED}">—</span>')
@@ -1210,6 +1298,11 @@ def show_stock_page(symbol: str, user_email: str) -> None:
     company = info.get("longName") or info.get("shortName") or load_company_name(symbol)
 
     st.button("← Back to portfolio", on_click=back_to_portfolio, key="stock_back")
+
+    # Funds, currencies and other countries' stocks aren't supported, even if typed in the link.
+    if not is_indian(symbol) and not re.fullmatch(r"[A-Z]{1,5}(-[A-Z]{1,2})?", symbol):
+        st.warning("Jarvis covers stocks on NSE, BSE, NASDAQ and NYSE. Search for one on the Portfolio page.")
+        return
 
     if not info:  # no name anywhere: either a wrong link or Yahoo is down
         try:
@@ -1316,9 +1409,8 @@ def load_next_results(symbol: str) -> date | None:
     try:
         calendar = yf.Ticker(symbol).calendar
         dates = calendar.get("Earnings Date") if isinstance(calendar, dict) else None
-        if dates:
-            first = dates[0]
-            return first if isinstance(first, date) else pd.Timestamp(first).date()
+        coming = [d for d in (pd.Timestamp(x).date() for x in dates or []) if d >= today_in_india()]
+        return min(coming) if coming else None
     except Exception:
         pass
     return None
@@ -1674,5 +1766,6 @@ if usd_inr is not None:
             f"(1 USD = ₹{usd_inr:.2f}). {note}")
 st.caption(note)
 if st.button("Refresh prices"):
-    st.cache_data.clear()
+    for saved in (price_of, live_quote, load_rate, load_history, load_index, compare_with_index):
+        saved.clear()  # company details and news change slowly, so keep those
     st.rerun()

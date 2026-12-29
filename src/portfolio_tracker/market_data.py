@@ -1,3 +1,6 @@
+from datetime import date, datetime
+from zoneinfo import ZoneInfo
+
 import yfinance as yf
 
 from portfolio_tracker import finnhub_client, prices
@@ -6,6 +9,11 @@ from portfolio_tracker import finnhub_client, prices
 def is_indian(symbol: str) -> bool:
     """Indian stocks end in .NS (NSE) or .BO (BSE)."""
     return symbol.upper().endswith((".NS", ".BO"))
+
+
+def exchange_today(symbol: str) -> date:
+    """Today's date where the stock trades. At 1 AM in India, New York is still on yesterday."""
+    return datetime.now(ZoneInfo("Asia/Kolkata" if is_indian(symbol) else "America/New_York")).date()
 
 
 def get_price(symbol: str) -> dict:
@@ -38,13 +46,14 @@ SUPPORTED_EXCHANGES = {
 def search_stocks(query: str) -> list[dict]:
     """Find real stocks by company name, only on supported exchanges."""
     query = query.strip()
-    if len(query) < 2:
+    if not query:
         return []
 
-    results = []
+    results, seen = [], set()
     for item in yf.Search(query, max_results=15).quotes:
         exchange = SUPPORTED_EXCHANGES.get(item.get("exchange"))
-        if item.get("quoteType") == "EQUITY" and exchange:
+        if item.get("quoteType") == "EQUITY" and exchange and item["symbol"] not in seen:
+            seen.add(item["symbol"])
             results.append({
                 "symbol": item["symbol"],
                 "name": item.get("longname") or item.get("shortname") or item["symbol"],

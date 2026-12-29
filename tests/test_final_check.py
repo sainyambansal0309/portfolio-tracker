@@ -6,7 +6,11 @@ import pandas as pd
 import pytest
 
 from portfolio_tracker import news, prices
-from portfolio_tracker.fundamentals import quarterly_results, reports_in_dollars
+from portfolio_tracker.fundamentals import (
+    key_stats, price_to_book, quarterly_results, reports_in_dollars, statement_currency, total_shares,
+)
+from portfolio_tracker.news import headline_words, mentions_company
+from portfolio_tracker.portfolio import Trade, todays_pnl
 
 DATES = pd.to_datetime(["2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"])
 # Like Infosys: about 5.1 billion US dollars of sales a quarter
@@ -90,3 +94,68 @@ def test_stock_data_pages_are_not_news():
     assert news.NOT_NEWS.search("Apollo Hospitals Enterprise Limited Market Cap – NSE:APOLLOHOSP")
     assert news.NOT_NEWS.search("Apollo Hospitals Enterprise Ltd – Share Price, Fundamentals & Ratios")
     assert not news.NOT_NEWS.search("Reliance market cap crosses Rs 17 lakh crore")
+
+
+# ---- found by checking 36 real companies on the live site
+
+def _statement(revenue, profit, dates=("2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30")):
+    return pd.DataFrame([[revenue] * len(dates), [profit] * len(dates)],
+                        index=["Total Revenue", "Net Income"], columns=pd.to_datetime(list(dates)))
+
+
+def test_rupee_statements_are_not_converted_twice():
+    hcltech = _statement(3.5e11, 5e10)   # labelled USD by Yahoo, but already in rupees
+    infosys = _statement(5.1e9, 8.2e8)   # really in dollars
+    assert statement_currency("USD", "INR", 3.79e12, hcltech) == "INR"
+    assert statement_currency("USD", "INR", 4.41e12, infosys) == "USD"
+    assert statement_currency("TWD", "USD", 1.78e12, hcltech) == "TWD"
+    assert statement_currency(None, "USD", None, None) == "USD"
+
+
+def test_eps_counts_every_share_class():
+    alphabet = {"marketCap": 3.52e12, "currentPrice": 288.0, "sharesOutstanding": 5.88e9}
+    row = quarterly_results(_statement(127.6e9, 26.468e9), False, 1.0, total_shares(alphabet)).iloc[0]
+    assert row["eps"] == pytest.approx(2.17, abs=0.01)
+
+
+def test_eps_of_another_share_class_is_replaced():
+    stmt = _statement(117e9, 22.1e9)
+    stmt.loc["Diluted EPS"] = 15376.0    # Berkshire's class A, 1,500 times class B
+    assert quarterly_results(stmt, False, 1.0, 2.157e9).iloc[0]["eps"] == pytest.approx(10.25, abs=0.01)
+
+
+def test_wrong_price_to_book_is_replaced():
+    toyota = {"priceToBook": 17.4, "trailingPE": 10.0, "returnOnEquity": 0.116, "marketCap": 257e9}
+    assert price_to_book(toyota, 240e9) == pytest.approx(257 / 240)
+    assert price_to_book(toyota, None) is None
+    assert price_to_book({**toyota, "priceToBook": 1.1}, None) == 1.1
+    assert price_to_book({"priceToBook": 3.3}, None) == 3.3     # a loss-maker can't be checked
+
+
+def test_money_in_the_ratio_cards():
+    cards = dict(key_stats({"trailingEps": -0.9, "fiftyTwoWeekLow": 115190, "fiftyTwoWeekHigh": 155205,
+                            "trailingPE": float("nan"), "returnOnEquity": -0.023}, "₹"))
+    assert cards["EPS (last 12 months)"] == "−₹0.90"
+    assert cards["52-week range"] == "₹1,15,190 – ₹1,55,205"
+    assert cards["P/E ratio"] == "—"
+    assert cards["Return on equity"] == "−2.3%"
+
+
+def test_shares_bought_today_count_from_the_price_paid():
+    today, before = date(2026, 12, 29), date(2026, 12, 1)
+    old, new = Trade("X.NS", "BUY", 10, 90, before), Trade("X.NS", "BUY", 5, 108, today)
+    assert todays_pnl([new], 110, 100, today) == pytest.approx(10)
+    assert todays_pnl([old, new], 110, 100, today) == pytest.approx(10 * 10 + 5 * 2)
+    assert todays_pnl([old, new, Trade("X.NS", "SELL", 12, 109, today)], 110, 100, today) == pytest.approx(3 * 2)
+
+
+def test_company_names_in_headlines():
+    assert mentions_company("Adani Ports wins a contract",
+                            headline_words("ADANIPORTS.NS", "Adani Ports and Special Economic Zone Limited"))
+    assert mentions_company("Disney raises its dividend", headline_words("DIS", "The Walt Disney Company"))
+    ford = headline_words("F", "Ford Motor Company")
+    assert mentions_company("Ford recalls trucks", ford)
+    assert not mentions_company("Vitamin F and your skin", ford)
+    assert not mentions_company("I have no idea what to buy", headline_words("IDEA.NS", "Vodafone Idea Limited"))
+    assert not mentions_company("Reliance Industries posts a record profit",
+                                headline_words("RPOWER.NS", "Reliance Power Limited"))

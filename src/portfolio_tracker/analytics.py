@@ -38,8 +38,12 @@ def xirr(cashflows: list[tuple[date, float]]) -> float | None:
 
 
 def _daily_closes(symbol: str, start: date) -> pd.Series:
-    """Daily closing prices, indexed by plain dates (one row per day)."""
-    history = yf.Ticker(symbol).history(start=start)
+    """Daily closing prices, indexed by plain dates (one row per day).
+
+    Adjusted for splits but not for dividends, because the NIFTY 50 and S&P 500 levels
+    don't include dividends either. That keeps the comparison fair.
+    """
+    history = yf.Ticker(symbol).history(start=start, auto_adjust=False)
     if history.empty:
         raise ValueError(f"No price history for {symbol}")
     closes = history["Close"].dropna()
