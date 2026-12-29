@@ -1408,8 +1408,8 @@ INDICES = {
 @st.cache_data(ttl=300, show_spinner=False)
 def load_index(symbol: str) -> tuple[float, float]:
     """Latest index level and % change vs the previous close."""
-    daily = yf.Ticker(symbol).history(period="5d")["Close"].dropna()
-    last, previous = float(daily.iloc[-1]), float(daily.iloc[-2])
+    last, as_of = get_latest_price(symbol)
+    previous = close_before(symbol, session_day(as_of))
     return last, (last - previous) / previous * 100
 
 

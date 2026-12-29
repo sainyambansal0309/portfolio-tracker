@@ -247,7 +247,7 @@ def price_to_book(info: dict, equity: float | None) -> float | None:
     if not all(isinstance(x, (int, float)) and x > 0 for x in (pe, roe)):
         return given
     expected = pe * roe
-    if isinstance(given, (int, float)) and 1 / 3 <= given / expected <= 3:
+    if isinstance(given, (int, float)) and 1 / 1.8 <= given / expected <= 1.8:
         return given
     ours = info["marketCap"] / equity if equity and equity > 0 and info.get("marketCap") else None
     return ours if ours and 1 / 3 <= ours / expected <= 3 else None
