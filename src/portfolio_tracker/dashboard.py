@@ -331,6 +331,7 @@ def show_header(current: str) -> None:
         st.segmented_control(
             "Pages",
             options=list(labels),
+            required=current in labels,
             format_func=labels.get,
             default=current if current in labels else None,
             label_visibility="collapsed",
@@ -488,7 +489,9 @@ def show_comparison_page(user_email: str) -> None:
 
 
 current_page = st.query_params.get("page", "portfolio")
-show_header(current_page)
+# On a stock's own page no pill is lit, so clicking Portfolio takes you back.
+on_stock_page = current_page == "portfolio" and "stock" in st.query_params
+show_header("stock" if on_stock_page else current_page)
 
 if current_page == "market":
     show_comparison_page(user_email)
@@ -645,6 +648,7 @@ def show_trade_page(user_email: str) -> None:
             "Search any NSE, BSE, NASDAQ or NYSE stock",
             placeholder="e.g. Infosys, Reliance, Apple",
             key="trade_query",
+            on_change=reset_quantity,
         )
         if chosen and not query.strip():
             st.caption("Chosen from the stock page. Search above to pick a different stock.")
@@ -666,6 +670,7 @@ def show_trade_page(user_email: str) -> None:
                     format_func=lambda s: f"{found[s]['name']}  ·  {s}  ·  {found[s]['exchange']}",
                     label_visibility="collapsed",
                     key="trade_pick",
+                    on_change=reset_quantity,
                 )
 
     if chosen is None:
@@ -709,9 +714,12 @@ def show_trade_page(user_email: str) -> None:
             st.session_state["trade_side"] = "BUY"
         side = st.segmented_control(
             "Side", ["BUY", "SELL"], format_func={"BUY": "Buy", "SELL": "Sell"}.get,
+            required=True, on_change=reset_quantity,
             label_visibility="collapsed", key="trade_side", width="stretch",
         ) or "BUY"
-        quantity = int(st.number_input("Quantity", min_value=1, max_value=1_000_000, step=1, value=1, key="trade_qty"))
+        if st.session_state.pop("trade_done", False) or not st.session_state.get("trade_qty"):
+            reset_quantity()
+        quantity = int(st.number_input("Quantity", min_value=1, max_value=1_000_000, step=1, key="trade_qty"))
         st.html(order_summary(price, quantity, side, sign))
         action = "Buy" if side == "BUY" else "Sell"
         if st.button(f"{action} {quantity} {short}", key=f"submit_{side}", type="primary", width="stretch"):
@@ -724,6 +732,7 @@ def show_trade_page(user_email: str) -> None:
                     f"Done: {action.lower()} {quantity} {short} at {money(price, sign)}, "
                     f"total {money(price * quantity, sign)}."
                 )
+                st.session_state["trade_done"] = True
                 refresh_after_trade()
                 st.rerun()
         st.caption("Jarvis records the trade in your tracker at the live price. "
@@ -966,6 +975,11 @@ def load_news(symbol: str, company: str) -> list[dict] | None:
         return None
 
 
+def reset_quantity() -> None:
+    """Start again from 1 share, so an old quantity is never used by mistake."""
+    st.session_state["trade_qty"] = 1
+
+
 def open_trade_for(symbol: str | None, side: str) -> None:
     """Open the trade page, with a stock already chosen if one is given."""
     if symbol:
@@ -974,6 +988,7 @@ def open_trade_for(symbol: str | None, side: str) -> None:
         st.session_state.pop("trade_symbol", None)
     st.session_state["trade_side"] = side
     st.session_state["trade_query"] = ""
+    reset_quantity()
     go_to("trade")
 
 
@@ -982,10 +997,10 @@ def stock_chart(symbol: str, avg_cost: float | None, height: int = 470) -> None:
     sign = "₹" if is_indian(symbol) else "$"
     period_col, type_col = st.columns([3, 1.4])
     period_label = period_col.segmented_control(
-        "Period", list(PERIODS), default="1Y", label_visibility="collapsed", key="stock_period",
+        "Period", list(PERIODS), default="1Y", required=True, label_visibility="collapsed", key="stock_period",
     ) or "1Y"
     chart_type = type_col.segmented_control(
-        "Chart", ["Candles", "Line"], default="Candles", label_visibility="collapsed",
+        "Chart", ["Candles", "Line"], default="Candles", required=True, label_visibility="collapsed",
         key="stock_chart_type", width="stretch",
     ) or "Candles"
 
@@ -1094,7 +1109,7 @@ def show_news(symbol: str, company: str) -> None:
 
     items = sorted(items, key=lambda i: i["published"], reverse=True)
     tags = ["All"] + sorted({item["tag"] for item in items})
-    chosen = st.pills("Filter news", tags, default="All", label_visibility="collapsed",
+    chosen = st.pills("Filter news", tags, default="All", required=True, label_visibility="collapsed",
                       key=f"news_filter_{symbol}") or "All"
     shown = [i for i in items if chosen == "All" or i["tag"] == chosen]
 
@@ -1260,7 +1275,7 @@ def show_stock_page(symbol: str, user_email: str) -> None:
     tab = st.segmented_control(
         "Details", ["news", "fundamentals"],
         format_func={"news": "News · last 6 months", "fundamentals": "Fundamentals & results"}.get,
-        default="news", label_visibility="collapsed", key="stock_tab",
+        default="news", required=True, label_visibility="collapsed", key="stock_tab",
     ) or "news"
     if tab == "news":
         show_news(symbol, company)
@@ -1541,10 +1556,13 @@ def show_search() -> None:
         )
 
 
-if "market_switch" not in st.session_state:
+if not st.session_state.get("market_switch"):
     owned = [h.symbol for h in build_holdings(user_trades(user_email)).values() if h.quantity > 0]
     only_us = bool(owned) and not any(is_indian(symbol) for symbol in owned)
     st.session_state["market_switch"] = "US" if only_us else "India"
+else:
+    # Set it again on every run, so the switch is lit when you come back from another page.
+    st.session_state["market_switch"] = st.session_state["market_switch"]
 
 greeting_col, switch_col = st.columns([4, 1], vertical_alignment="bottom")
 with greeting_col:
@@ -1568,6 +1586,8 @@ market = switch_col.segmented_control(
     format_func={"India": "India ₹", "US": "US $"}.get,
     label_visibility="collapsed",
     key="market_switch",
+    required=True,
+    persist_state="session",
     width="stretch",
 ) or "India"
 sign = "₹" if market == "India" else "$"
