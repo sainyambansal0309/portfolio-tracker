@@ -39,7 +39,10 @@ def xirr(cashflows: list[tuple[date, float]]) -> float | None:
 
 def _daily_closes(symbol: str, start: date) -> pd.Series:
     """Daily closing prices, indexed by plain dates (one row per day)."""
-    closes = yf.Ticker(symbol).history(start=start)["Close"]
+    history = yf.Ticker(symbol).history(start=start)
+    if history.empty:
+        raise ValueError(f"No price history for {symbol}")
+    closes = history["Close"].dropna()
     series = pd.Series(closes.values, index=pd.to_datetime(closes.index.date))
     return series[~series.index.duplicated(keep="last")]
 

@@ -39,8 +39,8 @@ def build_holdings(trades: list[Trade]) -> dict[str, Holding]:
         elif trade.side == "SELL":
             if trade.quantity > holding.quantity:
                 raise ValueError(
-                    f"Cannot sell {trade.quantity} {trade.symbol}: "
-                    f"only {holding.quantity} held"
+                    f"You can't sell {trade.quantity:g} {trade.symbol}: "
+                    f"you hold {holding.quantity:g}."
                 )
             holding.realized_pnl += (trade.price - holding.avg_cost) * trade.quantity
             holding.quantity -= trade.quantity

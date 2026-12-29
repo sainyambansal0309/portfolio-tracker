@@ -19,7 +19,9 @@ from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
 import portfolio_tracker.analytics as analytics
 from portfolio_tracker.styles import inject_styles, jarvis_icon
 from portfolio_tracker.formatting import group_indian, money, pct
-from portfolio_tracker.fundamentals import backup_stats, key_stats, quarterly_results
+from portfolio_tracker.fundamentals import (
+    backup_stats, dividends_last_year, key_stats, quarterly_results, reports_in_dollars,
+)
 from portfolio_tracker.health import health_checks, score_label, total_score
 from portfolio_tracker.news import company_news
 
@@ -58,7 +60,7 @@ if not hasattr(analytics._daily_closes, "clear"):
 def refresh_after_trade() -> None:
     """After a trade only the trade list and things built from it are out of date."""
     user_trades.clear()
-    load_comparison.clear()
+    compare_with_index.clear()
 
 NAVY = "#0B1F3A"
 CARD_NAVY = "#0E1524"
@@ -159,14 +161,14 @@ def show_landing() -> None:
     text_col, preview_col = st.columns([1.05, 1], gap="large", vertical_alignment="center")
     with text_col:
         st.html(
-            f'<div style="font-size:13px;color:#93B4F5;font-weight:500;">Indian + US stocks, one place</div>'
-            f'<h1 style="margin:16px 0 0;font-family:\'Space Grotesk\',sans-serif;font-weight:600;font-size:clamp(36px,4.4vw,54px);'
-            f'line-height:1.05;letter-spacing:-0.02em;color:#E6EBF2;">'
-            f'I wanted to see all my stocks in one place. So I built Jarvis.</h1>'
-            f'<p style="margin:22px 0 0;font-size:17px;line-height:1.6;color:#A3AEC2;max-width:520px;">'
-            f'I invest in both Indian and US stocks, and no app showed them properly side by side. '
-            f'Jarvis tracks both with live prices, compares you honestly against the NIFTY 50 and the '
-            f'S&amp;P 500, and tells you what moved your money today.</p>'
+            '<div style="font-size:13px;color:#93B4F5;font-weight:500;">Indian + US stocks, one place</div>'
+            '<h1 style="margin:16px 0 0;font-family:\'Space Grotesk\',sans-serif;font-weight:600;font-size:clamp(36px,4.4vw,54px);'
+            'line-height:1.05;letter-spacing:-0.02em;color:#E6EBF2;">'
+            'I wanted to see all my stocks in one place. So I built Jarvis.</h1>'
+            '<p style="margin:22px 0 0;font-size:17px;line-height:1.6;color:#A3AEC2;max-width:520px;">'
+            'I invest in both Indian and US stocks, and no app showed them properly side by side. '
+            'Jarvis tracks both with live prices, compares you honestly against the NIFTY 50 and the '
+            'S&amp;P 500, and tells you what moved your money today.</p>'
         )
         google_col, demo_col2, _ = st.columns([1.3, 1.2, 0.6])
         google_col.button("Continue with Google", on_click=st.login, key="landing_login", width="stretch")
@@ -260,7 +262,8 @@ PERIODS = {
 @st.cache_data(ttl=300, show_spinner=False)
 def load_history(symbol: str, period: str, interval: str) -> pd.DataFrame:
     """Price history for the chart, refreshed every 5 minutes."""
-    return yf.Ticker(symbol).history(period=period, interval=interval)
+    history = yf.Ticker(symbol).history(period=period, interval=interval)
+    return history.dropna(subset=["Close"]) if not history.empty else history
 
 
 def load_company_name(symbol: str) -> str:
@@ -308,7 +311,7 @@ def go_to(page: str) -> None:
     st.query_params.clear()
     if page != "portfolio":
         st.query_params["page"] = page
-        # Forget old clicks on the page bar and the holdings table, so the new page starts clean.
+    # Forget old clicks on the page bar and the holdings table, so the new page starts clean.
     for key in [k for k in st.session_state if k.startswith("nav_") or k in ("holdings_₹", "holdings_$")]:
         del st.session_state[key]
 
@@ -325,7 +328,7 @@ def show_header(current: str) -> None:
 
     labels = dict(NAV_ITEMS)
     with nav_col:
-                st.segmented_control(
+        st.segmented_control(
             "Pages",
             options=list(labels),
             format_func=labels.get,
@@ -384,8 +387,21 @@ def show_greeting() -> None:
     st.markdown(f"## Good {part}{name}")
 
 
-@st.cache_data(ttl=1800, show_spinner=False)
+def today_in_india() -> date:
+    """The server's clock runs on UTC, which is still yesterday until 5:30 AM in India."""
+    return datetime.now(IST).date()
+
+
 def load_comparison(user_email: str, market: str):
+    """Growth vs the index and XIRR, or (None, None) if a price source is down right now."""
+    try:
+        return compare_with_index(user_email, market)
+    except Exception:
+        return None, None
+
+
+@st.cache_data(ttl=1800, show_spinner=False)
+def compare_with_index(user_email: str, market: str):
     """Growth vs the index, plus XIRR, for one market's trades."""
     trades = [
         t for t in user_trades(user_email)
@@ -406,9 +422,9 @@ def load_comparison(user_email: str, market: str):
         (t.trade_date, -t.quantity * t.price if t.side == "BUY" else t.quantity * t.price)
         for t in trades
     ]
-    cashflows.append((date.today(), current_value))
+    cashflows.append((today_in_india(), current_value))
     first_trade = min(t.trade_date for t in trades)
-    annual = xirr(cashflows) if (date.today() - first_trade).days >= 90 else None
+    annual = xirr(cashflows) if (today_in_india() - first_trade).days >= 90 else None
     return growth, annual
 
 
@@ -426,8 +442,8 @@ def show_comparison_page(user_email: str) -> None:
             growth, annual = load_comparison(user_email, market)
             if growth is None:
                 st.info(
-                    "Not enough history yet. The comparison appears once your "
-                    "investments have about a week of trading days."
+                    "Nothing to compare yet. This appears once your investments have about "
+                    "a week of trading days. If they already do, try again in a few minutes."
                 )
                 continue
 
@@ -443,7 +459,6 @@ def show_comparison_page(user_email: str) -> None:
             with c3.container(key=f"card_{market}_xirr"):
                 st.metric("XIRR (yearly)", f"{annual * 100:+.2f}%" if annual is not None else "—")
 
-            gap = yours - index_return
             st.caption(
                 "XIRR is your yearly return, accounting for when each rupee went in. "
                 "It appears once your investments are at least 3 months old, because "
@@ -487,21 +502,37 @@ SECTOR_COLOURS = ["#3B82F6", "#93B4F5", "#1E3A8A", "#60A5FA", "#4B5A75", "#2563E
 
 def load_portfolio(user_email: str) -> pd.DataFrame:
     """Build holdings from the saved trades and add the saved live prices (fast)."""
-    holdings = build_holdings(user_trades(user_email))
-    df = pd.DataFrame([
-        value_holding(h, price_of(h.symbol) if h.quantity > 0 else None)
-        for h in holdings.values()
-    ])
+    held = [h for h in build_holdings(user_trades(user_email)).values() if h.quantity > 0]
+    rows, missing = [], []
+    for h in held:
+        try:
+            rows.append(value_holding(h, price_of(h.symbol)))
+        except Exception:
+            missing.append(h.symbol.removesuffix(".NS").removesuffix(".BO"))
+    if held and not rows:
+        st.error("Live prices aren't available right now. Please try again in a few minutes.")
+        st.stop()
+    if missing:
+        st.warning(f"No live price right now for {', '.join(missing)}, so it's left out of the numbers below.")
+    df = pd.DataFrame(rows)
     if not df.empty:
         df["market"] = df["symbol"].apply(lambda s: "India" if is_indian(s) else "US")
-    return df[df["quantity"] > 0] if not df.empty else df
+    return df
 
 
 @st.cache_data(ttl=300, show_spinner=False)
-def load_usd_inr() -> float:
-    """Live USD to INR exchange rate."""
-    rate, _ = get_latest_price("USDINR=X")
+def load_rate(pair: str) -> float:
+    """A live exchange rate, e.g. USDINR. Raises an error if there isn't one."""
+    rate, _ = get_latest_price(f"{pair}=X")
     return rate
+
+
+def load_usd_inr() -> float | None:
+    """Live USD to INR exchange rate, or None if it's not available right now."""
+    try:
+        return load_rate("USDINR")
+    except Exception:
+        return None
 
 
 @st.cache_data(ttl=300, show_spinner=False)
@@ -544,6 +575,8 @@ def kpi_card(label: str, value: str, note: str = "", value_colour: str = "#E6EBF
 
 
 def colour_for(number: float) -> str:
+    """Green for a gain, red for a loss, grey for no change."""
+    number = round(number, 2)
     return UP if number > 0 else DOWN if number < 0 else MUTED
 
 
@@ -606,7 +639,11 @@ def show_trade_page(user_email: str) -> None:
         if query.strip():
             st.session_state.pop("trade_symbol", None)
             chosen = None
-            matches = find_stocks(query)
+            try:
+                matches = find_stocks(query)
+            except Exception:
+                st.error("Stock search isn't working right now. Please try again in a minute.")
+                st.stop()
             if not matches:
                 st.warning("No stock found with that name on NSE, BSE, NASDAQ or NYSE.")
             else:
@@ -644,7 +681,7 @@ def show_trade_page(user_email: str) -> None:
     with left.container(key="card_selected"):
         st.html(
             f'<div style="display:flex;justify-content:space-between;align-items:flex-start;gap:12px;flex-wrap:wrap;">'
-            f'<div><div style="font-size:18px;font-weight:600;">{load_company_name(chosen)}</div>'
+            f'<div><div style="font-size:18px;font-weight:600;">{escape(load_company_name(chosen))}</div>'
             f'<div style="font-size:12px;color:{MUTED};margin-top:4px;">{chosen} · {exchange_label(chosen)}</div></div>'
             f'<div style="text-align:right;"><div style="font-size:28px;font-weight:600;'
             f'font-variant-numeric:tabular-nums;">{money(price, sign)}</div>'
@@ -659,12 +696,12 @@ def show_trade_page(user_email: str) -> None:
             "Side", ["BUY", "SELL"], format_func={"BUY": "Buy", "SELL": "Sell"}.get,
             label_visibility="collapsed", key="trade_side", width="stretch",
         ) or "BUY"
-        quantity = int(st.number_input("Quantity", min_value=1, step=1, value=1, key="trade_qty"))
+        quantity = int(st.number_input("Quantity", min_value=1, max_value=1_000_000, step=1, value=1, key="trade_qty"))
         st.html(order_summary(price, quantity, side, sign))
         action = "Buy" if side == "BUY" else "Sell"
         if st.button(f"{action} {quantity} {short}", key=f"submit_{side}", type="primary", width="stretch"):
             try:
-                record_trade(Trade(chosen, side, float(quantity), price, date.today()), user_email)
+                record_trade(Trade(chosen, side, float(quantity), price, today_in_india()), user_email)
             except ValueError as error:
                 st.error(str(error))
             else:
@@ -731,7 +768,7 @@ def sector_card(view: pd.DataFrame) -> str:
 def movers_card(view: pd.DataFrame) -> str:
     """Each holding's change since the previous close, best first."""
     rows = ""
-    movers = view.dropna(subset=["day_pct"]).sort_values("day_pct", ascending=False)
+    movers = view.dropna(subset=["day_pct"]).round({"day_pct": 1}).sort_values("day_pct", ascending=False)
     for _, row in movers.head(6).iterrows():
         rows += (
             f'<div style="display:flex;justify-content:space-between;padding:11px 0;'
@@ -795,9 +832,9 @@ def show_holdings(view: pd.DataFrame, sign: str) -> None:
     """Clickable holdings list with a weight bar for each stock."""
     table = pd.DataFrame({
         "Stock": view["short"],
+        "P&L": view["unrealized_pct"],
         "Price": view["price"],
         "Weight": view["weight"],
-        "P&L": view["unrealized_pct"],
     })
     styled = (
         table.style
@@ -808,19 +845,20 @@ def show_holdings(view: pd.DataFrame, sign: str) -> None:
         styled,
         hide_index=True,
         on_select="rerun",
-        selection_mode="single-row",
+        selection_mode="single-cell",
+        width="stretch",
+        height=38 + 35 * len(table),
         key=f"holdings_{sign}",
         column_config={
-            "Stock": st.column_config.TextColumn(width="medium"),
-            "Price": st.column_config.TextColumn(width="small"),
+            "Stock": st.column_config.TextColumn(width=105),
+            "P&L": st.column_config.TextColumn(width=65),
+            "Price": st.column_config.TextColumn(width=90),
             "Weight": st.column_config.ProgressColumn(
-                format="%.0f%%", min_value=0, max_value=100, width="small"),
-            "P&L": st.column_config.TextColumn(width="small"),
+                format="%.0f%%", min_value=0, max_value=100, width=85),
         },
-        
     )
-    if event.selection.rows:
-        st.query_params["stock"] = view.iloc[event.selection.rows[0]]["symbol"]
+    if event.selection.cells:
+        st.query_params["stock"] = view.iloc[event.selection.cells[0][0]]["symbol"]
         st.rerun()
     st.caption("Click a holding to open its chart.")
 
@@ -830,7 +868,7 @@ def market_view(df: pd.DataFrame, market: str) -> pd.DataFrame:
     view = df[df["market"] == market].copy()
     view["short"] = view["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True)
     view["weight"] = view["market_value"] / view["market_value"].sum() * 100
-    view["prev_close"] = view["symbol"].apply(load_previous_close)
+    view["prev_close"] = pd.to_numeric(view["symbol"].apply(load_previous_close))
     view["sector"] = view["symbol"].apply(load_sector)
     view["day_pnl"] = (view["price"] - view["prev_close"]) * view["quantity"]
     view["day_pct"] = (view["price"] / view["prev_close"] - 1) * 100
@@ -875,18 +913,33 @@ def load_info(symbol: str) -> dict:
 def load_stats(symbol: str) -> dict:
     """The numbers for the Fundamentals cards, worked out by us where Yahoo's are missing."""
     info = load_info(symbol)
-    if info.get("marketCap"):
-        return info
-    return {**info, **backup_stats(yf.Ticker(symbol))}
+    ticker = yf.Ticker(symbol)
+    if not info.get("marketCap"):
+        return {**info, **backup_stats(ticker)}
+    # Yahoo mixes currencies in its yield for companies like Infosys, so we work it out.
+    paid, price = dividends_last_year(ticker), info.get("currentPrice")
+    if paid is not None and price:
+        info = {**info, "trailingAnnualDividendYield": paid / price}
+    return info
 
 
-@st.cache_data(ttl=86400, show_spinner=False)
-def load_quarters(symbol: str) -> pd.DataFrame:
-    """Past quarterly results, remembered for a day."""
+@st.cache_data(ttl=3600, show_spinner=False)
+def load_quarters(symbol: str) -> tuple[pd.DataFrame, str | None]:
+    """Past quarterly results, and the currency they were converted from (if any)."""
     try:
-        return quarterly_results(yf.Ticker(symbol).quarterly_income_stmt, is_indian(symbol))
+        indian = is_indian(symbol)
+        stats = load_stats(symbol)
+        stmt = yf.Ticker(symbol).quarterly_income_stmt
+        shown_in = "INR" if indian else "USD"
+        reported_in = stats.get("financialCurrency")
+        if not reported_in:
+            in_dollars = indian and reports_in_dollars(stats.get("marketCap"), stmt)
+            reported_in = "USD" if in_dollars else shown_in
+        rate = 1.0 if reported_in == shown_in else load_rate(f"{reported_in}{shown_in}")
+        shares = stats.get("sharesOutstanding")
+        return quarterly_results(stmt, indian, rate, shares), None if rate == 1.0 else reported_in
     except Exception:
-        return pd.DataFrame()
+        return pd.DataFrame(), None
 
 
 @st.cache_data(ttl=1800, show_spinner=False)
@@ -922,7 +975,10 @@ def stock_chart(symbol: str, avg_cost: float | None) -> None:
     ) or "Candles"
 
     period, interval = PERIODS[period_label]
-    history = load_history(symbol, period, interval).copy()
+    try:
+        history = load_history(symbol, period, interval).copy()
+    except Exception:
+        history = pd.DataFrame()
     if history.empty:
         st.info("No chart data available for this period.")
         return
@@ -1065,7 +1121,7 @@ def show_fundamentals(symbol: str, sign: str) -> None:
     """Fundamentals tab: 8 key ratios, then the last few quarters' results."""
     with st.spinner("Loading company numbers…"):
         info = load_stats(symbol)
-        quarters = load_quarters(symbol)
+        quarters, converted_from = load_quarters(symbol)
 
     cards = "".join(
         f'<div style="background:{CARD_NAVY};border:1px solid {BORDER};border-radius:12px;padding:14px 16px;">'
@@ -1111,7 +1167,9 @@ def show_fundamentals(symbol: str, sign: str) -> None:
             )
         st.html(f'<div style="overflow-x:auto;"><div style="min-width:620px;">{head}{body}</div></div>')
         st.caption("From Yahoo Finance, which usually has the last 4–5 quarters. "
-                   "Profit YoY compares each quarter with the same quarter a year earlier.")
+                   "Profit YoY compares each quarter with the same quarter a year earlier."
+                   + (f" This company reports in {converted_from}; converted at today's rate."
+                      if converted_from else ""))
 
 
 def show_stock_page(symbol: str, user_email: str) -> None:
@@ -1122,6 +1180,13 @@ def show_stock_page(symbol: str, user_email: str) -> None:
     company = info.get("longName") or info.get("shortName") or load_company_name(symbol)
 
     st.button("← Back to portfolio", on_click=back_to_portfolio, key="stock_back")
+
+    if not info:  # no name anywhere: either a wrong link or Yahoo is down
+        try:
+            price_of(symbol)
+        except Exception:
+            st.warning(f"We couldn't find a stock called {short}. Check the symbol, or try again in a few minutes.")
+            return
 
     head_col, buttons_col = st.columns([3, 1], vertical_alignment="bottom")
     with head_col:
@@ -1159,15 +1224,22 @@ def show_stock_page(symbol: str, user_email: str) -> None:
         stock_chart(symbol, holding.avg_cost if held else None)
 
     if held:
-        v = value_holding(holding, price_of(symbol))
-        same_market = [
-            value_holding(h, price_of(h.symbol))["market_value"]
-            for h in build_holdings(user_trades(user_email)).values()
-            if h.quantity > 0 and is_indian(h.symbol) == is_indian(symbol)
-        ]
-        weight = v["market_value"] / sum(same_market) * 100 if sum(same_market) else None
         with position_col.container(key="card_stock_position"):
-            st.html(position_card(v, sign, weight))
+            try:
+                v = value_holding(holding, price_of(symbol))
+            except Exception:
+                st.caption(f"You hold {holding.quantity:g} shares. The value appears when the price is back.")
+            else:
+                try:
+                    total = sum(
+                        value_holding(h, price_of(h.symbol))["market_value"]
+                        for h in build_holdings(user_trades(user_email)).values()
+                        if h.quantity > 0 and is_indian(h.symbol) == is_indian(symbol)
+                    )
+                    weight = v["market_value"] / total * 100
+                except Exception:
+                    weight = None
+                st.html(position_card(v, sign, weight))
 
     tab = st.segmented_control(
         "Details", ["news", "fundamentals"],
@@ -1184,7 +1256,7 @@ def show_stock_page(symbol: str, user_email: str) -> None:
 
 selected_stock = st.query_params.get("stock")
 if selected_stock:
-    show_stock_page(selected_stock, user_email)
+    show_stock_page(selected_stock.strip().upper(), user_email)
     st.stop()
 
 
@@ -1280,7 +1352,8 @@ def show_brief_page(user_email: str) -> None:
 
     section_title("News on your stocks · last 3 days")
     usd_inr = load_usd_inr()
-    biggest = (df.assign(value_inr=df["market_value"] * df["market"].map({"India": 1.0, "US": usd_inr}))
+    # The rate only decides the order here, so a rough one is fine if the live rate is missing.
+    biggest = (df.assign(value_inr=df["market_value"] * df["market"].map({"India": 1.0, "US": usd_inr or 90.0}))
                .sort_values("value_inr", ascending=False)["symbol"].head(6))
     rows = ""
     with st.spinner("Reading today's news on your stocks…"):
@@ -1332,6 +1405,9 @@ def show_health_page(user_email: str) -> None:
             st.info("Buy your first stock to get a health score.")
             return
         usd_inr = load_usd_inr()
+        if usd_inr is None and (df["market"] == "US").any():
+            st.warning("The dollar rate isn't available right now, and the score needs it. Try again in a few minutes.")
+            return
         df = df.assign(
             value_inr=df["market_value"] * df["market"].map({"India": 1.0, "US": usd_inr}),
             short=df["symbol"].str.replace(r"\.(NS|BO)$", "", regex=True),
@@ -1509,14 +1585,15 @@ b_col.html(brief_card(view, market, sign, day_pnl, growth))
 
 # Footer: the whole portfolio in rupees, actions
 usd_inr = load_usd_inr()
-total_inr = (
-    df.loc[df["market"] == "India", "market_value"].sum()
-    + df.loc[df["market"] == "US", "market_value"].sum() * usd_inr
-)
-st.caption(
-    f"Everything together: {money(total_inr, '₹', 0)} across India and US "
-    f"(1 USD = ₹{usd_inr:.2f}). Prices refresh every 5 minutes."
-)
+note = "Prices refresh every 5 minutes."
+if usd_inr is not None:
+    total_inr = (
+        df.loc[df["market"] == "India", "market_value"].sum()
+        + df.loc[df["market"] == "US", "market_value"].sum() * usd_inr
+    )
+    note = (f"Everything together: {money(total_inr, '₹', 0)} across India and US "
+            f"(1 USD = ₹{usd_inr:.2f}). {note}")
+st.caption(note)
 if st.button("Refresh prices"):
     st.cache_data.clear()
     st.rerun()

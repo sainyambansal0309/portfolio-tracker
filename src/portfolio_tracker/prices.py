@@ -12,14 +12,14 @@ def get_latest_price(symbol: str) -> tuple[float, str]:
     """
     ticker = yf.Ticker(symbol)
 
-    intraday = ticker.history(period="1d", interval="1m")
+    intraday = ticker.history(period="1d", interval="1m").dropna(subset=["Close"])
     if not intraday.empty:
         last_time = intraday.index[-1]
         now = pd.Timestamp.now(tz=last_time.tz)
         if now - last_time < LIVE_WINDOW:
             return float(intraday["Close"].iloc[-1]), last_time.strftime("%Y-%m-%d %H:%M %Z")
 
-    daily = ticker.history(period="5d")
+    daily = ticker.history(period="5d").dropna(subset=["Close"])
     if daily.empty:
         raise ValueError(f"No price data found for {symbol}")
     close_date = daily.index[-1].strftime("%Y-%m-%d")

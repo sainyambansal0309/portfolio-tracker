@@ -79,7 +79,7 @@ def health_checks(
         ))
 
     checks.append(Check(
-        "Deep losers", 10 * scale(weight_in_big_losers, best=0, worst=30), 10,
+        "Keeping losses small", 10 * scale(weight_in_big_losers, best=0, worst=30), 10,
         f"{weight_in_big_losers:.0f}% of your money is in stocks down more than 20%.",
         "Re-check why you hold stocks that are down a lot, rather than waiting by habit."
         if weight_in_big_losers > 0 else "None of your stocks is down more than 20%.",

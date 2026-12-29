@@ -22,6 +22,11 @@ HEADERS = {"User-Agent": "Mozilla/5.0 (Jarvis portfolio tracker)"}
 # Words at the end of company names that make news searches too narrow.
 NAME_ENDINGS = re.compile(r"[\s,]+(limited|ltd\.?|inc\.?|incorporated|corporation|corp\.?|plc|co\.?)$", re.I)
 
+# First words shared by many companies, so on their own they don't name one.
+GROUP_NAMES = {"tata", "bajaj", "adani", "aditya", "mahindra", "indian", "india", "bharat", "hindustan",
+               "state", "bank", "union", "central", "power", "general", "national", "united", "american",
+               "first", "jindal", "godrej", "birla", "canara", "punjab", "oil", "steel", "life", "icici", "hdfc"}
+
 TAGS = {
     "Results": ["result", "q1", "q2", "q3", "q4", "quarter", "profit", "revenue", "earnings", "ebitda"],
     "Deals": ["acquire", "acquisition", "stake", "deal", "merger", "order", "contract", "partnership", "buyout"],
@@ -94,17 +99,49 @@ def parse_google_rss(xml_text: str, since: date) -> list[dict]:
     return items
 
 
-def google_news(company: str, limit: int = 60, extra: str = "") -> list[dict]:
-    """Search Google News for the company over the last 6 months."""
-    since = date.today() - timedelta(days=DAYS_BACK)
-    query = f'"{clean_company_name(company)}"{extra} after:{since:%Y-%m-%d}'
-    url = (
-        "https://news.google.com/rss/search?q="
-        f"{quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
-    )
-    response = requests.get(url, headers=HEADERS, timeout=10)
-    response.raise_for_status()
-    return _tidy(parse_google_rss(response.text, since), limit)
+def windows() -> list[tuple[date, date]]:
+    """The last 6 months cut into 3 parts, newest first, so big companies'
+    newest stories don't crowd out everything older."""
+    today, step = date.today(), DAYS_BACK // 3
+    return [(today - timedelta(days=step * (i + 1)), today - timedelta(days=step * i)) for i in range(3)]
+
+
+def headline_words(symbol: str, company_name: str) -> list[str]:
+    """What a headline may call the company: ticker, full name, short name or initials."""
+    ticker = re.sub(r"\.(NS|BO)$", "", symbol)
+    name = clean_company_name(company_name)
+    parts = name.split()
+    words = [ticker, name]
+    if len(parts) > 1 and len(parts[0]) >= 4 and parts[0].lower() not in GROUP_NAMES:
+        words.append(parts[0])                              # Reliance, Infosys
+    letters = [p[0] for p in company_name.split() if p[0].isupper() or p == "&"]
+    if len(letters) >= 3 and letters[-1] != "&":
+        words.append("".join(letters))                      # State Bank of India Limited -> SBIL
+    letters = [p[0] for p in parts if p[0].isupper() or p == "&"]
+    if len(letters) >= 3 and letters[-1] != "&":
+        words.append("".join(letters))                      # State Bank of India -> SBI, L&T, M&M
+    return words
+
+
+def google_news(symbol: str, company: str, limit: int = 60, extra: str = "") -> list[dict]:
+    """Search Google News for the company, one part of the 6 months at a time."""
+    words = headline_words(symbol, company)
+    items, error = [], None
+    for start, end in windows():
+        query = (f'"{clean_company_name(company)}"{extra} '
+                 f"after:{start:%Y-%m-%d} before:{end + timedelta(days=1):%Y-%m-%d}")
+        url = f"https://news.google.com/rss/search?q={quote_plus(query)}&hl=en-IN&gl=IN&ceid=IN:en"
+        try:
+            response = requests.get(url, headers=HEADERS, timeout=10)
+            response.raise_for_status()
+            found = parse_google_rss(response.text, start)
+        except (requests.RequestException, ET.ParseError) as problem:
+            error = problem
+            continue
+        items += _tidy([i for i in found if mentions_company(i["title"], words)], limit // 3)
+    if error and not items:
+        raise error
+    return _tidy(items, limit)
 
 
 def parse_finnhub(articles: list[dict]) -> list[dict]:
@@ -127,7 +164,7 @@ def parse_finnhub(articles: list[dict]) -> list[dict]:
 def mentions_company(headline: str, words: list[str]) -> bool:
     """True if the headline names the company or its ticker (e.g. 'Apple' or 'AAPL')."""
     text = headline.lower()
-    return any(re.search(rf"\b{re.escape(w.lower())}\b", text) for w in words if w)
+    return any(re.search(rf"(?<!\w){re.escape(w.lower())}(?!\w)", text) for w in words if w)
 
 
 def finnhub_news(symbol: str, company_name: str, limit: int = 60) -> list[dict]:
@@ -139,23 +176,25 @@ def finnhub_news(symbol: str, company_name: str, limit: int = 60) -> list[dict]:
     key = os.getenv("FINNHUB_API_KEY")
     if not key:
         return []
-    today = date.today()
-    response = requests.get(
-        "https://finnhub.io/api/v1/company-news",
-        params={"symbol": symbol, "from": f"{today - timedelta(days=DAYS_BACK)}", "to": f"{today}"},
-        headers={"X-Finnhub-Token": key},
-        timeout=10,
-    )
-    response.raise_for_status()
     words = [symbol, clean_company_name(company_name)]
-    items = [i for i in parse_finnhub(response.json()) if mentions_company(i["title"], words)]
+    items = []
+    for start, end in windows():
+        response = requests.get(
+            "https://finnhub.io/api/v1/company-news",
+            params={"symbol": symbol, "from": f"{start}", "to": f"{end}"},
+            headers={"X-Finnhub-Token": key},
+            timeout=10,
+        )
+        response.raise_for_status()
+        found = [i for i in parse_finnhub(response.json()) if mentions_company(i["title"], words)]
+        items += _tidy(found, limit // 3)
     return _tidy(items, limit)
 
 
 def company_news(symbol: str, company_name: str) -> list[dict]:
     """The best news we can get for one stock, newest first."""
     if symbol.endswith((".NS", ".BO")):
-        return google_news(company_name)
+        return google_news(symbol, company_name)
 
     items = []
     try:
@@ -164,7 +203,7 @@ def company_news(symbol: str, company_name: str) -> list[dict]:
         pass
     if len(items) < 10:  # not much from Finnhub: add Google News too
         try:
-            items += google_news(company_name, extra=" stock")
+            items += google_news(symbol, company_name, extra=" stock")
         except requests.RequestException:
             if not items:
                 raise
