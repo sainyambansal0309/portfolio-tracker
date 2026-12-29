@@ -7,7 +7,8 @@ import pytest
 
 from portfolio_tracker import news, prices
 from portfolio_tracker.fundamentals import (
-    key_stats, price_to_book, quarterly_results, reports_in_dollars, statement_currency, total_shares,
+    key_stats, price_to_book, quarterly_results, ratios_from_statements, reported_currency,
+    reports_in_dollars, statement_currency, total_shares,
 )
 from portfolio_tracker.news import headline_words, mentions_company
 from portfolio_tracker.portfolio import Trade, todays_pnl
@@ -159,3 +160,51 @@ def test_company_names_in_headlines():
     assert not mentions_company("I have no idea what to buy", headline_words("IDEA.NS", "Vodafone Idea Limited"))
     assert not mentions_company("Reliance Industries posts a record profit",
                                 headline_words("RPOWER.NS", "Reliance Power Limited"))
+
+
+# ---- found by testing 30 more companies while Yahoo refused its company details
+
+class FakeTicker:
+    """Just enough of a yfinance Ticker for these tests."""
+    ticker = "TM"
+
+    def __init__(self, answer=None, intraday=None, daily=None):
+        self._data, self._answer = self, answer
+        self._intraday, self._daily = intraday, daily
+
+    def get_raw_json(self, url, params=None):
+        return self._answer
+
+    def get_history_metadata(self):
+        return {"regularMarketPrice": 1399.9}
+
+    def history(self, period=None, interval=None, **options):
+        return self._intraday if interval else self._daily
+
+
+def test_currency_is_read_from_the_numbers():
+    answer = {"timeseries": {"result": [
+        {"meta": {"type": ["quarterlyTotalRevenue"]}},
+        {"meta": {"type": ["quarterlyNetIncome"]},
+         "quarterlyNetIncome": [None, {"asOfDate": "2026-09-30", "currencyCode": "JPY"}]},
+    ]}}
+    assert reported_currency(FakeTicker(answer)) == "JPY"
+    assert reported_currency(FakeTicker({"unexpected": 1})) is None
+
+
+def test_backup_ratios_use_the_real_currency():
+    toyota = _statement(12.9e12, 0.99e12)          # yen
+    balance = pd.DataFrame([[37.4e12]], index=["Stockholders Equity"], columns=[pd.Timestamp("2026-09-30")])
+    out = ratios_from_statements(219.0, 1.174e9, toyota, balance, rate=0.0062)
+    assert out["trailingPE"] == pytest.approx(10.5, abs=0.2)
+    assert out["priceToBook"] == pytest.approx(1.11, abs=0.02)
+
+
+def test_todays_close_is_used_when_the_daily_row_is_missing(monkeypatch):
+    minute = pd.DataFrame({"Close": [1391.8]}, index=pd.DatetimeIndex(["2026-12-29 15:29"], tz="Asia/Kolkata"))
+    daily = pd.DataFrame({"Close": [1410.0, None]},
+                         index=pd.DatetimeIndex(["2026-12-28", "2026-12-29"], tz="Asia/Kolkata"))
+    monkeypatch.setattr(prices.yf, "Ticker", lambda symbol: FakeTicker(None, minute, daily))
+    monkeypatch.setattr(prices.pd.Timestamp, "now", classmethod(
+        lambda cls, tz=None: pd.Timestamp("2026-12-30 00:15", tz=tz)), raising=False)
+    assert prices.get_latest_price("HCLTECH.NS") == (1399.9, "2026-12-29 close")

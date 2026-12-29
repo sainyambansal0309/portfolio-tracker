@@ -53,7 +53,7 @@ sources, quarterly results, and a health score that explains itself.
 | API | FastAPI with Pydantic validation (`/trades`, `/portfolio`) |
 | Database | PostgreSQL (Neon in the cloud), psycopg 3, parameterised SQL |
 | Market data | Finnhub (US prices and news), yfinance (Indian prices, history, fundamentals, results dates), Google News RSS (Indian news) |
-| Quality | pytest (51 tests), uv for packages and the lock file |
+| Quality | pytest (54 tests), uv for packages and the lock file |
 | Hosting | Streamlit Community Cloud; Google Cloud OAuth for sign-in |
 
 ```mermaid
@@ -94,7 +94,7 @@ src/portfolio_tracker/
 ├── db.py             # PostgreSQL access
 ├── api.py            # FastAPI endpoints
 └── seed_demo.py      # fills the demo portfolio with real historical prices
-tests/                # 51 pytest tests
+tests/                # 54 pytest tests
 schema.sql            # database tables
 ```
 

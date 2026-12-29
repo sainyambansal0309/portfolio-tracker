@@ -13,7 +13,7 @@ from plotly.subplots import make_subplots
 from portfolio_tracker.db import DEMO_EMAIL, create_tables, load_trades
 from portfolio_tracker.market_data import exchange_today, get_price, is_indian, search_stocks
 from portfolio_tracker.portfolio import Trade, build_holdings, todays_pnl, value_holding
-from portfolio_tracker.prices import get_latest_price
+from portfolio_tracker.prices import chart_details, full_history, get_latest_price
 from portfolio_tracker.services import record_trade
 from pathlib import Path
 from portfolio_tracker.analytics import portfolio_vs_benchmark, xirr
@@ -22,7 +22,7 @@ from portfolio_tracker.styles import inject_styles, jarvis_icon
 from portfolio_tracker.formatting import group_indian, money, pct
 from portfolio_tracker.fundamentals import (
     backup_stats, book_value, dividends_last_year, key_stats, price_to_book, quarterly_results,
-    statement_currency, total_shares,
+    reported_currency, statement_currency, total_shares,
 )
 from portfolio_tracker.health import health_checks, score_label, total_score
 from portfolio_tracker.news import company_news
@@ -151,7 +151,7 @@ def landing_preview() -> str:
 
 def show_landing() -> None:
     """The page visitors see before signing in."""
-    logo_col, _, demo_col, login_col = st.columns([2, 4, 1.1, 1.1], vertical_alignment="center")
+    logo_col, _, demo_col, login_col = st.columns([2, 3.2, 1.4, 1.4], vertical_alignment="center")
     logo_col.html(logo_html(26))
     demo_col.button("Try the demo", on_click=start_demo, key="top_demo", width="stretch")
     login_col.button("Sign in", on_click=st.login, key="top_login", width="stretch")
@@ -169,7 +169,7 @@ def show_landing() -> None:
             'Jarvis tracks both with live prices, compares you honestly against the NIFTY 50 and the '
             'S&amp;P 500, and tells you what moved your money today.</p>'
         )
-        google_col, demo_col2, _ = st.columns([1.3, 1.2, 0.6])
+        google_col, demo_col2 = st.columns(2)
         google_col.button("Continue with Google", on_click=st.login, key="landing_login", width="stretch")
         demo_col2.button("Look around the demo", on_click=start_demo, key="landing_demo", width="stretch")
         st.caption("Free. No broker login needed. You type in your own trades.")
@@ -269,8 +269,7 @@ PERIODS = {
 @st.cache_data(ttl=300, show_spinner=False)
 def load_history(symbol: str, period: str, interval: str) -> pd.DataFrame:
     """Price history for the chart, refreshed every 5 minutes."""
-    # Real traded prices (adjusted for splits, not dividends), the same as TradingView and Groww.
-    history = yf.Ticker(symbol).history(period=period, interval=interval, auto_adjust=False)
+    history = full_history(symbol, period=period, interval=interval)
     return history.dropna(subset=["Close"]) if not history.empty else history
 
 
@@ -996,7 +995,8 @@ def load_info(symbol: str) -> dict:
                 }
     except Exception:
         pass
-    return {}
+    name = chart_details(yf.Ticker(symbol)).get("longName")
+    return {"longName": name} if name else {}
 
 
 @st.cache_data(ttl=900, show_spinner=False)
@@ -1004,8 +1004,18 @@ def load_stats(symbol: str) -> dict:
     """The numbers for the Fundamentals cards, worked out by us where Yahoo's are missing."""
     info = load_info(symbol)
     ticker = yf.Ticker(symbol)
+    shown_in = "INR" if is_indian(symbol) else "USD"
+    currency = reported_currency(ticker)
+    if currency:
+        info = {**info, "statementCurrency": currency}
     if not info.get("marketCap"):
-        return {**info, **backup_stats(ticker)}
+        rate = None
+        if currency:
+            try:
+                rate = 1.0 if currency == shown_in else load_rate(f"{currency}{shown_in}")
+            except Exception:
+                pass
+        return {**info, **backup_stats(ticker, rate)}
     # Yahoo mixes currencies in its yield for companies like Infosys, so we work it out.
     paid, price = dividends_last_year(ticker), info.get("currentPrice")
     if paid is not None and price:
@@ -1015,8 +1025,7 @@ def load_stats(symbol: str) -> dict:
     checked = price_to_book(info, None)
     if checked is None and info.get("priceToBook"):
         try:  # Yahoo's P/B is wrong, so work it out from the balance sheet
-            shown_in = "INR" if is_indian(symbol) else "USD"
-            reported_in = info.get("financialCurrency") or shown_in
+            reported_in = currency or info.get("financialCurrency") or shown_in
             rate = 1.0 if reported_in == shown_in else load_rate(f"{reported_in}{shown_in}")
             equity = book_value(ticker.quarterly_balance_sheet)
             checked = price_to_book(info, equity * rate if equity else None)
@@ -1033,7 +1042,8 @@ def saved_quarters(symbol: str) -> tuple[pd.DataFrame, str | None]:
     stats = load_stats(symbol)
     stmt = yf.Ticker(symbol).quarterly_income_stmt
     shown_in = "INR" if indian else "USD"
-    reported_in = statement_currency(stats.get("financialCurrency"), shown_in, stats.get("marketCap"), stmt)
+    reported_in = stats.get("statementCurrency") or statement_currency(
+        stats.get("financialCurrency"), shown_in, stats.get("marketCap"), stmt)
     rate = 1.0 if reported_in == shown_in else load_rate(f"{reported_in}{shown_in}")
     quarters = quarterly_results(stmt, indian, rate, total_shares(stats))
     if quarters.empty:

@@ -7,6 +7,34 @@ LIVE_WINDOW = pd.Timedelta(minutes=20)
 CLOSING_TIME = {"Asia/Kolkata": time(15, 30), "America/New_York": time(16, 0)}
 
 
+def chart_details(ticker) -> dict:
+    """What Yahoo's chart feed says about a stock: name, latest price, 52-week range.
+
+    It keeps working when Yahoo refuses its bigger "company details" request.
+    """
+    try:
+        return dict(ticker.get_history_metadata() or {})
+    except Exception:
+        return {}
+
+
+def full_history(symbol: str, **options) -> pd.DataFrame:
+    """Price history adjusted for splits but not dividends, like TradingView.
+
+    Yahoo often has only a few weeks for BSE. The same company's NSE prices are almost
+    identical, so use those when they go back further.
+    """
+    history = yf.Ticker(symbol).history(auto_adjust=False, **options)
+    if symbol.endswith(".BO"):
+        try:
+            nse = yf.Ticker(symbol[:-3] + ".NS").history(auto_adjust=False, **options)
+            if len(nse) > len(history) * 1.5:
+                return nse
+        except Exception:
+            pass
+    return history
+
+
 def get_latest_price(symbol: str) -> tuple[float, str]:
     """Return the latest price and its timestamp.
 
@@ -27,6 +55,12 @@ def get_latest_price(symbol: str) -> tuple[float, str]:
             return float(intraday["Close"].iloc[-1]), last_time.strftime("%Y-%m-%d %H:%M %Z")
 
     daily = ticker.history(period="5d").dropna(subset=["Close"])
+
+    # Some nights Yahoo leaves today's row empty in the daily prices for hours.
+    if not intraday.empty and (daily.empty or intraday.index[-1].date() > daily.index[-1].date()):
+        price = chart_details(ticker).get("regularMarketPrice") or intraday["Close"].iloc[-1]
+        return float(price), f"{intraday.index[-1]:%Y-%m-%d} close"
+
     if daily.empty:
         raise ValueError(f"No price data found for {symbol}")
     close_date = daily.index[-1].strftime("%Y-%m-%d")

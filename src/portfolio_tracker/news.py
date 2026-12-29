@@ -45,7 +45,8 @@ TAGS = {
 NOT_NEWS = re.compile(
     r"price prediction|stock forecast|earnings date, reports and estimates|share price today live"
     r"|share price, fundamentals|fundamentals & ratios|market cap [–-]|stock price, news|quote & history"
-    r"|(stock|share) price\W*$|^gallery of|contracts at rs|outlook for the week",
+    r"|(stock|share) price\W*$|^gallery of|contracts at rs|outlook for the week"
+    r"|live chart|option chain|seasonal returns|share price today - |stock price live|price target 20\d\d to",
     re.I,
 )
 
@@ -139,7 +140,12 @@ def headline_words(symbol: str, company_name: str) -> list[str]:
     ticker = re.sub(r"\.(NS|BO)$", "", symbol)
     name = clean_company_name(company_name)
     parts = name.split()
-    words = [ticker, name, search_name(company_name)]
+    if len(parts) > 1 and parts[0].lower() in GROUP_NAMES and parts[1].lower() == "and":
+        # 'Oil and Natural Gas' is a topic, 'Oil and Natural Gas Corporation' is a company.
+        name = re.sub(r"\s+(limited|ltd\.?)$", "", company_name.strip(), flags=re.I)
+        words = [ticker, name]
+    else:
+        words = [ticker, name, search_name(company_name)]
     if ticker in ALSO_KNOWN_AS:
         words.append(ALSO_KNOWN_AS[ticker])
     # Other Reliance companies aren't Reliance Industries.

@@ -1,9 +1,9 @@
 from datetime import date
 
 import pandas as pd
-import yfinance as yf
 
 from portfolio_tracker.portfolio import Trade
+from portfolio_tracker.prices import full_history
 
 
 def xirr(cashflows: list[tuple[date, float]]) -> float | None:
@@ -43,7 +43,7 @@ def _daily_closes(symbol: str, start: date) -> pd.Series:
     Adjusted for splits but not for dividends, because the NIFTY 50 and S&P 500 levels
     don't include dividends either. That keeps the comparison fair.
     """
-    history = yf.Ticker(symbol).history(start=start, auto_adjust=False)
+    history = full_history(symbol, start=start)
     if history.empty:
         raise ValueError(f"No price history for {symbol}")
     closes = history["Close"].dropna()

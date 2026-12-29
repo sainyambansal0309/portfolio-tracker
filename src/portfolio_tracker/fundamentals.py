@@ -5,6 +5,7 @@ import math
 import pandas as pd
 
 from portfolio_tracker.formatting import money
+from portfolio_tracker.prices import chart_details
 
 QUARTER_OF_FY = {6: 1, 9: 2, 12: 3, 3: 4}  # Indian financial year starts in April
 
@@ -135,13 +136,22 @@ def ratios_from_statements(
     income: pd.DataFrame | None,
     balance: pd.DataFrame | None,
     dividends_last_year: float | None = None,
+    rate: float | None = None,
 ) -> dict:
-    """Work out the key ratios ourselves, using the same names as Yahoo's `info`."""
+    """Work out the key ratios ourselves, using the same names as Yahoo's `info`.
+
+    `rate` turns the statements' currency into the share's currency. None means we
+    don't know the currency, so results that look impossible are left out.
+    """
     profit = _last_four_quarters(income, ["Net Income", "Net Income Common Stockholders"])
     revenue = _last_four_quarters(income, ["Total Revenue", "Operating Revenue"])
     equity = _latest(balance, ["Stockholders Equity", "Common Stock Equity"])
     debt = _latest(balance, ["Total Debt"])
     shares = shares or _latest(balance, ["Ordinary Shares Number", "Share Issued"])
+    currency_known = rate is not None
+    profit, revenue, equity, debt = (
+        value * (rate or 1.0) if value is not None else None for value in (profit, revenue, equity, debt)
+    )
     out = {}
 
     # These compare one statement number with another.
@@ -161,7 +171,7 @@ def ratios_from_statements(
     # These compare the share price with the statements. A few Indian companies report
     # in US dollars; their value then looks like hundreds of times their sales.
     # Show nothing rather than a wrong number.
-    if revenue and market_cap / revenue > 60:
+    if not currency_known and revenue and market_cap / revenue > 60:
         return out
     if profit is not None:
         out["trailingEps"] = profit / shares
@@ -248,7 +258,37 @@ def book_value(balance: pd.DataFrame | None) -> float | None:
     return _latest(balance, ["Stockholders Equity", "Common Stock Equity"])
 
 
-def backup_stats(ticker) -> dict:
+def reported_currency(ticker) -> str | None:
+    """The currency of a company's statements, read from the numbers themselves.
+
+    Yahoo puts a currency on every reported number, but yfinance drops it. The company-wide
+    label can be wrong: it says USD for HCLTech, whose numbers are in rupees.
+    """
+    try:
+        now = pd.Timestamp.now("UTC")
+        symbol = ticker.ticker
+        answer = ticker._data.get_raw_json(
+            f"https://query2.finance.yahoo.com/ws/fundamentals-timeseries/v1/finance/timeseries/{symbol}",
+            params={
+                "symbol": symbol,
+                "type": "quarterlyTotalRevenue,quarterlyNetIncome,quarterlyStockholdersEquity",
+                "period1": int((now - pd.Timedelta(days=500)).timestamp()),
+                "period2": int(now.timestamp()),
+            },
+        )
+        found = [
+            (number["asOfDate"], number["currencyCode"])
+            for part in answer["timeseries"]["result"]
+            for kind in part["meta"]["type"]
+            for number in part.get(kind) or []
+            if number and number.get("currencyCode")
+        ]
+        return max(found)[1] if found else None
+    except Exception:
+        return None
+
+
+def backup_stats(ticker, rate: float | None = None) -> dict:
     """Key ratios for a yfinance Ticker without using `ticker.info`.
 
     Each piece is optional: if one request fails, the others are still used.
@@ -260,15 +300,20 @@ def backup_stats(ticker) -> dict:
             return None
 
     price = attempt(lambda: float(ticker.fast_info["lastPrice"]))
+    shares = attempt(lambda: float(ticker.fast_info["shares"]))
     out = ratios_from_statements(
         price,
-        attempt(lambda: float(ticker.fast_info["shares"])),
+        shares,
         attempt(lambda: ticker.quarterly_income_stmt),
         attempt(lambda: ticker.quarterly_balance_sheet),
         dividends_last_year(ticker),
+        rate,
     )
-    low = attempt(lambda: float(ticker.fast_info["yearLow"]))
-    high = attempt(lambda: float(ticker.fast_info["yearHigh"]))
+    if shares:
+        out["sharesOutstanding"] = shares
+    chart = chart_details(ticker)
+    low = chart.get("fiftyTwoWeekLow") or attempt(lambda: float(ticker.fast_info["yearLow"]))
+    high = chart.get("fiftyTwoWeekHigh") or attempt(lambda: float(ticker.fast_info["yearHigh"]))
     if low and high:
         out["fiftyTwoWeekLow"], out["fiftyTwoWeekHigh"] = low, high
     return out
