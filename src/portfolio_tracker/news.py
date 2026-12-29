@@ -35,7 +35,8 @@ TAGS = {
 }
 # Search-bait pages that aren't news: price "predictions" and auto-generated forecast pages.
 NOT_NEWS = re.compile(
-    r"price prediction|stock forecast|earnings date, reports and estimates|share price today live",
+    r"price prediction|stock forecast|earnings date, reports and estimates|share price today live"
+    r"|share price, fundamentals|fundamentals & ratios|market cap [–-] (nse|bse)",
     re.I,
 )
 

@@ -73,3 +73,20 @@ def test_empty_last_candle_is_skipped(monkeypatch):
 
     monkeypatch.setattr(prices.yf, "Ticker", Ticker)
     assert prices.get_latest_price("X.NS") == (100.0, "2026-12-24 close")
+
+
+def test_profit_yoy_uses_the_same_quarter_when_one_is_missing():
+    # Like Reliance: Yahoo has no Sep 2025 quarter
+    dates = pd.to_datetime(["2025-06-30", "2025-12-31", "2026-03-31", "2026-06-30", "2026-09-30"])
+    stmt = pd.DataFrame([[2.4e12, 2.6e12, 2.9e12, 3.1e12, 3.3e12],
+                         [26994e7, 18645e7, 16971e7, 20946e7, 25548e7]],
+                        index=["Total Revenue", "Net Income"], columns=dates)
+    table = quarterly_results(stmt, indian=True).set_index("quarter")
+    assert pd.isna(table.loc["Q2 FY27", "profit_yoy"])                      # nothing to compare with
+    assert table.loc["Q1 FY27", "profit_yoy"] == pytest.approx(-22.4, abs=0.05)
+
+
+def test_stock_data_pages_are_not_news():
+    assert news.NOT_NEWS.search("Apollo Hospitals Enterprise Limited Market Cap – NSE:APOLLOHOSP")
+    assert news.NOT_NEWS.search("Apollo Hospitals Enterprise Ltd – Share Price, Fundamentals & Ratios")
+    assert not news.NOT_NEWS.search("Reliance market cap crosses Rs 17 lakh crore")

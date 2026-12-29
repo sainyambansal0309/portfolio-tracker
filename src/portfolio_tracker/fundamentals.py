@@ -42,11 +42,13 @@ def quarterly_results(
     unit = (1e7 if indian else 1e6) / rate  # crore or million, after converting the currency
     rows = []
     columns = list(stmt.columns)
-    for i, quarter_end in enumerate(columns):
+    for quarter_end in columns:
         rev, net = revenue[quarter_end], profit[quarter_end]
         if pd.isna(rev) or pd.isna(net):
             continue
-        year_ago = columns[i + 4] if i + 4 < len(columns) else None
+        # Find last year's quarter by its date: Yahoo sometimes leaves a quarter out.
+        last_year = pd.Timestamp(quarter_end) - pd.DateOffset(years=1)
+        year_ago = next((c for c in columns if abs((pd.Timestamp(c) - last_year).days) <= 15), None)
         old = profit[year_ago] if year_ago is not None else None
         yoy = (net - old) / abs(old) * 100 if old is not None and pd.notna(old) and old != 0 else None
         quarter_eps = eps[quarter_end] if eps is not None else None
